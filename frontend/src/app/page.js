@@ -1,10 +1,64 @@
 ﻿
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import styles from "./page.module.css";
 
-const API = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000";
+const CONFIGURED_API_URL = process.env.NEXT_PUBLIC_API_URL;
+const API =
+  CONFIGURED_API_URL && !/127\.0\.0\.1|localhost/.test(CONFIGURED_API_URL)
+    ? CONFIGURED_API_URL
+    : typeof window !== "undefined"
+      ? `${window.location.protocol}//${window.location.hostname}:8000`
+      : "http://127.0.0.1:8000";
+
+const TOKEN_STORAGE_KEY = "token";
+const TOKEN_CHANGE_EVENT = "token-change";
+
+const subscribeToTokenChanges = (onChange) => {
+  if (typeof window === "undefined") return () => {};
+  const handleChange = () => onChange();
+  window.addEventListener("storage", handleChange);
+  window.addEventListener(TOKEN_CHANGE_EVENT, handleChange);
+  return () => {
+    window.removeEventListener("storage", handleChange);
+    window.removeEventListener(TOKEN_CHANGE_EVENT, handleChange);
+  };
+};
+
+const getStoredToken = () => {
+  if (typeof window === "undefined") return "";
+  return localStorage.getItem(TOKEN_STORAGE_KEY) || "";
+};
+
+const getServerToken = () => "";
+
+const storeToken = (tokenValue) => {
+  if (tokenValue) localStorage.setItem(TOKEN_STORAGE_KEY, tokenValue);
+  else localStorage.removeItem(TOKEN_STORAGE_KEY);
+  window.dispatchEvent(new Event(TOKEN_CHANGE_EVENT));
+};
+
+const CATEGORY_OPTIONS = [
+  "Makanan",
+  "Minuman",
+  "Kebutuhan Rumah Tangga",
+  "Obat dan Kesehatan",
+  "Kebutuhan Dapur",
+];
+
+const UNIT_OPTIONS = ["pcs", "botol", "dus"];
+
+const formatRupiahInput = (value) => {
+  const digits = String(value).replace(/\D/g, "");
+  if (!digits) return "";
+  return Number(digits).toLocaleString("id-ID");
+};
+
+const parseRupiahInput = (value) => {
+  const digits = String(value).replace(/\D/g, "");
+  return digits === "" ? null : Number(digits);
+};
 
 const emptyForm = {
   item_id: "",
@@ -17,8 +71,7 @@ const emptyForm = {
 };
 
 export default function Home() {
-  const [token, setToken] = useState("");
-  const [ready, setReady] = useState(false);
+  const token = useSyncExternalStore(subscribeToTokenChanges, getStoredToken, getServerToken);
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
@@ -28,11 +81,6 @@ export default function Home() {
   const [message, setMessage] = useState("");
   const [error, setError] = useState(false);
   const [loading, setLoading] = useState(false);
-
-  useEffect(() => {
-    setToken(localStorage.getItem("token") || "");
-    setReady(true);
-  }, []);
 
   const notify = (text, isError = false) => {
     setMessage(text);
@@ -62,8 +110,7 @@ export default function Home() {
       const data = await getData(response);
       if (!response.ok) throw new Error(data.detail || "Login gagal.");
 
-      localStorage.setItem("token", data.access_token);
-      setToken(data.access_token);
+      storeToken(data.access_token);
       setPassword("");
       notify("Login berhasil!");
     } catch (err) {
@@ -74,8 +121,7 @@ export default function Home() {
   }
 
   function logout() {
-    localStorage.removeItem("token");
-    setToken("");
+    storeToken("");
     setItems([]);
     setForm(emptyForm);
     setEditingId(null);
@@ -101,11 +147,35 @@ export default function Home() {
   }
 
   useEffect(() => {
-    if (token) fetchItems();
+    if (!token) return;
+
+    let isActive = true;
+    fetch(`${API}/items`)
+      .then(async (response) => {
+        const data = await getData(response);
+        if (!response.ok) throw new Error(data.detail || "Gagal mengambil data.");
+        if (isActive) setItems(Array.isArray(data) ? data : data.items || []);
+      })
+      .catch((err) => {
+        if (isActive) {
+          notify(
+            `Gagal mengambil data: ${err.message}. Periksa endpoint GET /items pada backend.`,
+            true
+          );
+        }
+      });
+
+    return () => {
+      isActive = false;
+    };
   }, [token]);
 
   function changeForm(e) {
-    setForm({ ...form, [e.target.name]: e.target.value });
+    const { name, value } = e.target;
+    setForm({
+      ...form,
+      [name]: name === "harga" ? formatRupiahInput(value) : value,
+    });
   }
 
   function resetForm() {
@@ -131,7 +201,7 @@ export default function Home() {
       nama_produk: form.nama_produk,
       kategori: form.kategori || null,
       stok: form.stok === "" ? null : Number(form.stok),
-      harga: form.harga === "" ? null : Number(form.harga),
+      harga: parseRupiahInput(form.harga),
       satuan: form.satuan || null,
     };
 
@@ -169,7 +239,7 @@ export default function Home() {
       nama_produk: item.nama_produk || "",
       kategori: item.kategori || "",
       stok: item.stok ?? "",
-      harga: item.harga ?? "",
+      harga: item.harga == null ? "" : formatRupiahInput(item.harga),
       satuan: item.satuan || "",
     });
     window.scrollTo({ top: 0, behavior: "smooth" });
@@ -198,8 +268,6 @@ export default function Home() {
       setLoading(false);
     }
   }
-
-  if (!ready) return null;
 
   if (!token) {
     return (
@@ -366,13 +434,25 @@ export default function Home() {
             </div>
             <div className={styles.field}>
               <label>Kategori</label>
-              <input name="kategori" value={form.kategori}
-                onChange={changeForm} placeholder="Minuman" />
+              <select name="kategori" value={form.kategori} onChange={changeForm}>
+                <option value="">Pilih kategori</option>
+                {CATEGORY_OPTIONS.map((category) => (
+                  <option key={category} value={category}>
+                    {category}
+                  </option>
+                ))}
+              </select>
             </div>
             <div className={styles.field}>
               <label>Satuan</label>
-              <input name="satuan" value={form.satuan}
-                onChange={changeForm} placeholder="pcs / botol / dus" />
+              <select name="satuan" value={form.satuan} onChange={changeForm}>
+                <option value="">Pilih satuan</option>
+                {UNIT_OPTIONS.map((unit) => (
+                  <option key={unit} value={unit}>
+                    {unit}
+                  </option>
+                ))}
+              </select>
             </div>
             <div className={styles.field}>
               <label>Jumlah Stok</label>
@@ -381,7 +461,7 @@ export default function Home() {
             </div>
             <div className={styles.field}>
               <label>Harga (Rp)</label>
-              <input name="harga" type="number" min="0" value={form.harga}
+              <input name="harga" type="text" inputMode="numeric" value={form.harga}
                 onChange={changeForm} placeholder="0" />
             </div>
             <div className={`${styles.formButtons} ${styles.fullWidth}`}>

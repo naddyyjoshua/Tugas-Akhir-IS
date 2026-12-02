@@ -14,7 +14,7 @@
   font-family: "Segoe UI", Arial, sans-serif;
 }
 
-:global(button), :global(input) {
+:global(button), :global(input), :global(select) {
   font: inherit;
 }
 
@@ -112,7 +112,7 @@
   color: #3e2922;
 }
 
-.loginForm input:focus, .field input:focus {
+.loginForm input:focus, .field input:focus, .field select:focus {
   border-color: #c4be53;
   box-shadow: 0 0 0 3px rgba(196,190,83,.20);
 }
@@ -534,7 +534,8 @@
   font-weight: 700;
 }
 
-.field input {
+.field input,
+.field select {
   width: 100%;
   min-width: 0;
   padding: 11px 12px;
@@ -546,7 +547,8 @@
   font-size: 12px;
 }
 
-.field input:disabled {
+.field input:disabled,
+.field select:disabled {
   background: #f2eee7;
   color: #9b8c80;
 }
