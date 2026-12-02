@@ -1,35 +1,10 @@
-﻿"use client";
+﻿
+"use client";
 
-import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useState } from "react";
 import styles from "./page.module.css";
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000";
-const TOKEN_KEY = "token";
-const TOKEN_EVENT = "token-change";
-
-const subscribeToken = (onChange) => {
-  if (typeof window === "undefined") return () => {};
-  const handler = () => onChange();
-  window.addEventListener("storage", handler);
-  window.addEventListener(TOKEN_EVENT, handler);
-  return () => {
-    window.removeEventListener("storage", handler);
-    window.removeEventListener(TOKEN_EVENT, handler);
-  };
-};
-
-const getTokenSnapshot = () => {
-  if (typeof window === "undefined") return "";
-  return localStorage.getItem(TOKEN_KEY) || "";
-};
-
-const getTokenServerSnapshot = () => "";
-
-const saveToken = (value) => {
-  if (value) localStorage.setItem(TOKEN_KEY, value);
-  else localStorage.removeItem(TOKEN_KEY);
-  window.dispatchEvent(new Event(TOKEN_EVENT));
-};
+const API = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000";
 
 const emptyForm = {
   item_id: "",
@@ -42,88 +17,114 @@ const emptyForm = {
 };
 
 export default function Home() {
-  const token = useSyncExternalStore(subscribeToken, getTokenSnapshot, getTokenServerSnapshot);
-  const [username, setUsername] = useState("admin");
-  const [password, setPassword] = useState("kelompok3");
+  const [token, setToken] = useState("");
+  const [ready, setReady] = useState(false);
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [items, setItems] = useState([]);
   const [form, setForm] = useState(emptyForm);
   const [editingId, setEditingId] = useState(null);
-  const [status, setStatus] = useState({ type: "", message: "Silakan login untuk mengelola stok Alfamart." });
+  const [message, setMessage] = useState("");
+  const [error, setError] = useState(false);
   const [loading, setLoading] = useState(false);
 
-  const notify = (type, message) => setStatus({ type, message });
-
-  const fetchItems = useCallback(async () => {
-    try {
-      const res = await fetch(`${API_URL}/items`);
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || "Gagal mengambil data stok");
-      setItems(data.items || []);
-    } catch (err) {
-      notify("error", err.message);
-    }
-  }, []);
-
   useEffect(() => {
-    let active = true;
-    (async () => {
-      try {
-        const res = await fetch(`${API_URL}/items`);
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.detail || "Gagal mengambil data stok");
-        if (active) setItems(data.items || []);
-      } catch (err) {
-        if (active) setStatus({ type: "error", message: err.message });
-      }
-    })();
-    return () => {
-      active = false;
-    };
+    setToken(localStorage.getItem("token") || "");
+    setReady(true);
   }, []);
 
-  const handleLogin = async (e) => {
+  const notify = (text, isError = false) => {
+    setMessage(text);
+    setError(isError);
+  };
+
+  async function getData(response) {
+    const text = await response.text();
+    try {
+      return text ? JSON.parse(text) : {};
+    } catch {
+      return { detail: text };
+    }
+  }
+
+  async function login(e) {
     e.preventDefault();
     setLoading(true);
+
     try {
-      const res = await fetch(`${API_URL}/login`, {
+      const response = await fetch(`${API}/login`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ username, password }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || "Login gagal");
-      saveToken(data.access_token);
-      notify("success", "Login berhasil. Token JWT tersimpan.");
+
+      const data = await getData(response);
+      if (!response.ok) throw new Error(data.detail || "Login gagal.");
+
+      localStorage.setItem("token", data.access_token);
+      setToken(data.access_token);
+      setPassword("");
+      notify("Login berhasil!");
     } catch (err) {
-      notify("error", err.message);
+      notify(err.message, true);
     } finally {
       setLoading(false);
     }
-  };
+  }
 
-  const handleLogout = () => {
-    saveToken("");
-    notify("success", "Logout berhasil.");
-  };
-
-  const authHeaders = () => ({
-    "Content-Type": "application/json",
-    Authorization: `Bearer ${token}`,
-  });
-
-  const onChange = (e) => setForm({ ...form, [e.target.name]: e.target.value });
-
-  const resetForm = () => {
+  function logout() {
+    localStorage.removeItem("token");
+    setToken("");
+    setItems([]);
     setForm(emptyForm);
     setEditingId(null);
-  };
+    notify("Kamu berhasil logout.");
+  }
 
-  const handleSubmit = async (e) => {
+  async function fetchItems() {
+    try {
+      const response = await fetch(`${API}/items`);
+      const data = await getData(response);
+
+      if (!response.ok) {
+        throw new Error(data.detail || "Gagal mengambil data.");
+      }
+
+      setItems(Array.isArray(data) ? data : data.items || []);
+    } catch (err) {
+      notify(
+        `Gagal mengambil data: ${err.message}. Periksa endpoint GET /items pada backend.`,
+        true
+      );
+    }
+  }
+
+  useEffect(() => {
+    if (token) fetchItems();
+  }, [token]);
+
+  function changeForm(e) {
+    setForm({ ...form, [e.target.name]: e.target.value });
+  }
+
+  function resetForm() {
+    setForm(emptyForm);
+    setEditingId(null);
+  }
+
+  async function saveItem(e) {
     e.preventDefault();
-    if (!token) return notify("error", "Login dulu untuk POST/PUT.");
-    const itemId = Number(form.item_id);
-    if (!Number.isInteger(itemId) || itemId <= 0) return notify("error", "ID item harus bilangan bulat positif.");
-    if (!form.nama_produk.trim()) return notify("error", "Nama produk wajib diisi.");
+
+    const id = Number(form.item_id);
+
+    if (!Number.isInteger(id) || id <= 0) {
+      return notify("ID item harus berupa angka positif.", true);
+    }
+
+    if (!form.nama_produk.trim()) {
+      return notify("Nama produk wajib diisi.", true);
+    }
 
     const payload = {
       kode_barang: form.kode_barang || null,
@@ -135,146 +136,325 @@ export default function Home() {
     };
 
     setLoading(true);
+
     try {
-      const method = editingId === null ? "POST" : "PUT";
-      const targetId = editingId === null ? itemId : editingId;
-      const res = await fetch(`${API_URL}/items/${targetId}`, {
-        method,
-        headers: authHeaders(),
+      const targetId = editingId ?? id;
+      const response = await fetch(`${API}/items/${targetId}`, {
+        method: editingId === null ? "POST" : "PUT",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
         body: JSON.stringify(payload),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || "Gagal menyimpan item");
-      notify("success", data.message || "Item tersimpan.");
+
+      const data = await getData(response);
+      if (!response.ok) throw new Error(data.detail || "Gagal menyimpan.");
+
+      notify(data.message || "Produk berhasil disimpan.");
       resetForm();
       await fetchItems();
     } catch (err) {
-      notify("error", err.message);
+      notify(err.message, true);
     } finally {
       setLoading(false);
     }
-  };
+  }
 
-  const handleEdit = (item) => {
+  function editItem(item) {
     setEditingId(item.item_id);
     setForm({
       item_id: String(item.item_id),
       kode_barang: item.kode_barang || "",
       nama_produk: item.nama_produk || "",
       kategori: item.kategori || "",
-      stok: item.stok ?? "" === 0 ? "0" : item.stok?.toString() || "",
-      harga: item.harga ?? "" === 0 ? "0" : item.harga?.toString() || "",
+      stok: item.stok ?? "",
+      harga: item.harga ?? "",
       satuan: item.satuan || "",
     });
-    notify("success", `Edit mode: item #${item.item_id}`);
-  };
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
 
-  const handleDelete = async (itemId) => {
-    if (!token) return notify("error", "Login dulu untuk DELETE.");
-    if (!confirm(`Hapus item #${itemId}?`)) return;
+  async function deleteItem(id) {
+    if (!window.confirm(`Hapus produk dengan ID ${id}?`)) return;
+
     setLoading(true);
+
     try {
-      const res = await fetch(`${API_URL}/items/${itemId}`, {
+      const response = await fetch(`${API}/items/${id}`, {
         method: "DELETE",
-        headers: authHeaders(),
+        headers: { Authorization: `Bearer ${token}` },
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || "Gagal menghapus item");
-      notify("success", data.message || "Item terhapus.");
-      if (editingId === itemId) resetForm();
+
+      const data = await getData(response);
+      if (!response.ok) throw new Error(data.detail || "Gagal menghapus.");
+
+      notify(data.message || "Produk berhasil dihapus.");
+      if (editingId === id) resetForm();
       await fetchItems();
     } catch (err) {
-      notify("error", err.message);
+      notify(err.message, true);
     } finally {
       setLoading(false);
     }
-  };
+  }
 
-  return (
-    <div className={styles.page}>
-      <main className={styles.shell}>
-        <header className={styles.hero}>
-          <div>
-            <p className={styles.kicker}>Tugas Akhir Integrasi Sistem</p>
-            <h1>Dashboard Stok Toko Alfamart</h1>
-            <p className={styles.sub}>Next.js Front-End terintegrasi dengan FastAPI + JWT (GET, POST, PUT, DELETE).</p>
+  if (!ready) return null;
+
+  if (!token) {
+    return (
+      <main className={styles.loginPage}>
+        <section className={styles.loginLeft}>
+          <div className={styles.loginCard}>
+            <div className={styles.logoMark}>A</div>
+            <p className={styles.eyebrow}>ALFASTOCK · INVENTORY SYSTEM</p>
+            <h1>Selamat datang<span>.</span></h1>
+            <p className={styles.loginIntro}>
+              Masuk ke akun kamu untuk mengelola persediaan produk toko
+              dengan mudah dan teratur.
+            </p>
+
+            {message && (
+              <div className={`${styles.alert} ${error ? styles.alertError : styles.alertSuccess}`}>
+                {message}
+              </div>
+            )}
+
+            <form onSubmit={login} className={styles.loginForm}>
+              <label>Username</label>
+              <input
+                value={username}
+                onChange={(e) => setUsername(e.target.value)}
+                placeholder="Masukkan username"
+                autoComplete="username"
+                required
+              />
+
+              <label>Password</label>
+              <div className={styles.passwordField}>
+                <input
+                  type={showPassword ? "text" : "password"}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="Masukkan password"
+                  autoComplete="current-password"
+                  required
+                />
+                <button type="button" onClick={() => setShowPassword(!showPassword)}>
+                  {showPassword ? "Sembunyikan" : "Lihat"}
+                </button>
+              </div>
+
+              <button className={styles.loginButton} disabled={loading}>
+                {loading ? "Memeriksa akun..." : "Masuk ke Dashboard"}
+                <span>→</span>
+              </button>
+            </form>
+
+            <p className={styles.loginFoot}>TUGAS AKHIR · INTEGRASI SISTEM</p>
           </div>
-          <div className={styles.badge}>{token ? "JWT Aktif" : "Belum Login"}</div>
-        </header>
-
-        <section className={`${styles.panel} ${styles.status} ${status.type ? styles[status.type] : ""}`}>
-          <strong>Status:</strong> {status.message}
         </section>
 
-        <div className={styles.grid}>
-          <section className={styles.panel}>
-            <h2>Autentikasi</h2>
-            <form onSubmit={handleLogin} className={styles.form}>
-              <label>Username<input name="username" value={username} onChange={(e) => setUsername(e.target.value)} /></label>
-              <label>Password<input name="password" type="password" value={password} onChange={(e) => setPassword(e.target.value)} /></label>
-              <div className={styles.actions}>
-                <button type="submit" disabled={loading}>Login (POST /login)</button>
-                <button type="button" className={styles.secondary} onClick={handleLogout} disabled={!token}>Logout</button>
-              </div>
-            </form>
-            <p className={styles.hint}>Default: admin / kelompok3. Token dipakai untuk POST, PUT, DELETE.</p>
-          </section>
+        <aside className={styles.loginAside}>
+          <div className={styles.asideTop}>
+            <div className={styles.asideLogo}>A</div>
+            <span>ALFASTOCK</span>
+          </div>
 
-          <section className={styles.panel}>
-            <h2>{editingId === null ? "Tambah Produk (POST)" : `Ubah Produk #${editingId} (PUT)`}</h2>
-            <form onSubmit={handleSubmit} className={styles.form}>
-              <label>ID Item<input name="item_id" type="number" min="1" value={form.item_id} onChange={onChange} disabled={editingId !== null} required /></label>
-              <label>Kode Barang<input name="kode_barang" value={form.kode_barang} onChange={onChange} placeholder="mis. ALF001" /></label>
-              <label>Nama Produk<input name="nama_produk" value={form.nama_produk} onChange={onChange} required /></label>
-              <label>Kategori<input name="kategori" value={form.kategori} onChange={onChange} placeholder="Minuman/Snack/dll" /></label>
-              <div className={styles.row}>
-                <label>Stok<input name="stok" type="number" min="0" value={form.stok} onChange={onChange} /></label>
-                <label>Harga<input name="harga" type="number" min="0" step="0.01" value={form.harga} onChange={onChange} /></label>
-              </div>
-              <label>Satuan<input name="satuan" value={form.satuan} onChange={onChange} placeholder="pcs/botol/dus" /></label>
-              <div className={styles.actions}>
-                <button type="submit" disabled={loading}>{editingId === null ? "Tambah" : "Simpan Perubahan"}</button>
-                {editingId !== null && <button type="button" className={styles.secondary} onClick={resetForm}>Batal</button>}
-              </div>
-            </form>
-          </section>
+          <div className={styles.asideContent}>
+            <p className={styles.asideEyebrow}>STOCK MANAGEMENT MADE SIMPLE</p>
+            <h2>Kelola stok.<br />Lebih <em>terarah.</em></h2>
+            <p>
+              Satu tempat untuk memantau produk, memperbarui persediaan,
+              dan menjaga data toko tetap tertata.
+            </p>
+          </div>
+
+          <div className={styles.palette}>
+            <span title="Fudge Brownie" />
+            <span title="Banana Cream" />
+            <span title="Strawberry Cream" />
+            <span title="Pistachio" />
+          </div>
+          <div className={styles.asideNote}>SIMPLE · NEAT · INTEGRATED</div>
+        </aside>
+      </main>
+    );
+  }
+
+  const totalStock = items.reduce(
+    (sum, item) => sum + (Number(item.stok) || 0), 0
+  );
+
+  return (
+    <main className={styles.dashboardPage}>
+      <header className={styles.navbar}>
+        <div className={styles.brand}>
+          <div className={styles.brandLogo}>A</div>
+          <div>
+            <strong>AlfaStock</strong>
+            <small>Inventory Management</small>
+          </div>
         </div>
+        <div className={styles.navRight}>
+          <span className={styles.activeUser}>● Akun aktif</span>
+          <button className={styles.logoutButton} onClick={logout}>Keluar</button>
+        </div>
+      </header>
+
+      <section className={styles.hero}>
+        <p className={styles.eyebrow}>TUGAS AKHIR INTEGRASI SISTEM</p>
+        <h1>Dashboard <span>Persediaan.</span></h1>
+        <p>Kelola dan pantau data produk toko dari satu dashboard.</p>
+        <div className={styles.heroStamp}>AS</div>
+      </section>
+
+      {message && (
+        <div className={`${styles.alert} ${error ? styles.alertError : styles.alertSuccess}`}>
+          {message}
+        </div>
+      )}
+
+      <section className={styles.stats}>
+        <article className={styles.statCard}>
+          <span className={styles.statIcon}>▦</span>
+          <p>Total Produk</p>
+          <strong>{items.length}</strong>
+          <small>Produk tercatat dalam sistem</small>
+        </article>
+        <article className={`${styles.statCard} ${styles.statPeach}`}>
+          <span className={styles.statIcon}>▤</span>
+          <p>Total Stok</p>
+          <strong>{totalStock.toLocaleString("id-ID")}</strong>
+          <small>Akumulasi unit persediaan</small>
+        </article>
+        <article className={`${styles.statCard} ${styles.statPistachio}`}>
+          <span className={styles.statIcon}>✓</span>
+          <p>Status Sistem</p>
+          <strong className={styles.onlineText}>Aktif</strong>
+          <small>Login JWT berhasil</small>
+        </article>
+      </section>
+
+      <section className={styles.mainGrid}>
+        <section className={styles.panel}>
+          <div className={styles.panelHeading}>
+            <div>
+              <p className={styles.sectionEyebrow}>FORMULIR PRODUK</p>
+              <h2>{editingId === null ? "Tambah Produk" : "Ubah Produk"}</h2>
+            </div>
+            <span className={styles.methodBadge}>
+              {editingId === null ? "POST" : "PUT"}
+            </span>
+          </div>
+
+          <form onSubmit={saveItem} className={styles.productForm}>
+            <div className={styles.field}>
+              <label>ID Item</label>
+              <input name="item_id" type="number" min="1" value={form.item_id}
+                onChange={changeForm} disabled={editingId !== null} required />
+            </div>
+            <div className={styles.field}>
+              <label>Kode Barang</label>
+              <input name="kode_barang" value={form.kode_barang}
+                onChange={changeForm} placeholder="ALF001" />
+            </div>
+            <div className={`${styles.field} ${styles.fullWidth}`}>
+              <label>Nama Produk</label>
+              <input name="nama_produk" value={form.nama_produk}
+                onChange={changeForm} placeholder="Nama produk" required />
+            </div>
+            <div className={styles.field}>
+              <label>Kategori</label>
+              <input name="kategori" value={form.kategori}
+                onChange={changeForm} placeholder="Minuman" />
+            </div>
+            <div className={styles.field}>
+              <label>Satuan</label>
+              <input name="satuan" value={form.satuan}
+                onChange={changeForm} placeholder="pcs / botol / dus" />
+            </div>
+            <div className={styles.field}>
+              <label>Jumlah Stok</label>
+              <input name="stok" type="number" min="0" value={form.stok}
+                onChange={changeForm} placeholder="0" />
+            </div>
+            <div className={styles.field}>
+              <label>Harga (Rp)</label>
+              <input name="harga" type="number" min="0" value={form.harga}
+                onChange={changeForm} placeholder="0" />
+            </div>
+            <div className={`${styles.formButtons} ${styles.fullWidth}`}>
+              <button className={styles.primaryButton} disabled={loading}>
+                {loading ? "Memproses..." : editingId === null ? "+ Tambah Produk" : "Simpan Perubahan"}
+              </button>
+              {editingId !== null && (
+                <button type="button" className={styles.cancelButton} onClick={resetForm}>
+                  Batal
+                </button>
+              )}
+            </div>
+          </form>
+        </section>
 
         <section className={styles.panel}>
-          <div className={styles.tableHead}>
-            <h2>Data Stok (GET)</h2>
-            <button type="button" className={styles.secondary} onClick={fetchItems}>Refresh</button>
+          <div className={styles.panelHeading}>
+            <div>
+              <p className={styles.sectionEyebrow}>DATABASE PERSEDIAAN</p>
+              <h2>Daftar Produk</h2>
+            </div>
+            <button className={styles.refreshButton} onClick={fetchItems}>↻ Refresh</button>
           </div>
-          <div className={styles.tableWrap}>
+
+          <div className={styles.tableContainer}>
             <table className={styles.table}>
               <thead>
                 <tr>
-                  <th>ID</th><th>Kode</th><th>Nama Produk</th><th>Kategori</th><th>Stok</th><th>Harga</th><th>Satuan</th><th>Aksi</th>
+                  <th>ID</th><th>Produk</th><th>Kategori</th>
+                  <th>Stok</th><th>Harga</th><th>Aksi</th>
                 </tr>
               </thead>
               <tbody>
                 {items.length === 0 ? (
-                  <tr><td colSpan="8" className={styles.empty}>Belum ada data stok.</td></tr>
+                  <tr>
+                    <td colSpan="6" className={styles.emptyState}>
+                      Belum ada data produk.
+                    </td>
+                  </tr>
                 ) : items.map((item) => (
                   <tr key={item.item_id}>
-                    <td>{item.item_id}</td>
-                    <td>{item.kode_barang || "-"}</td>
-                    <td>{item.nama_produk}</td>
+                    <td>#{item.item_id}</td>
+                    <td>
+                      <strong>{item.nama_produk || "-"}</strong>
+                      <small>{item.kode_barang || "Tanpa kode barang"}</small>
+                    </td>
                     <td>{item.kategori || "-"}</td>
-                    <td>{item.stok ?? "-"}</td>
-                    <td>{item.harga ?? "-"}</td>
-                    <td>{item.satuan || "-"}</td>
-                    <td className={styles.rowActions}>
-                      <button type="button" className={styles.small} onClick={() => handleEdit(item)}>Edit</button>
-                      <button type="button" className={`${styles.small} ${styles.danger}`} onClick={() => handleDelete(item.item_id)}>Delete</button>
+                    <td>{item.stok ?? "-"} {item.satuan || ""}</td>
+                    <td>{item.harga == null ? "-" :
+                      `Rp ${Number(item.harga).toLocaleString("id-ID")}`}</td>
+                    <td>
+                      <div className={styles.rowActions}>
+                        <button onClick={() => editItem(item)}>Edit</button>
+                        <button className={styles.deleteButton}
+                          onClick={() => deleteItem(item.item_id)} disabled={loading}>
+                          Hapus
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
+          <p className={styles.tableCaption}>
+            GET · POST · PUT · DELETE — pengelolaan data melalui FastAPI.
+          </p>
         </section>
-      </main>
-    </div>
+      </section>
+
+      <footer className={styles.footer}>
+        ALFASTOCK <span>✦</span> TUGAS AKHIR INTEGRASI SISTEM
+      </footer>
+    </main>
   );
 }
