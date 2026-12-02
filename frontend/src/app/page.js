@@ -1,9 +1,35 @@
 ﻿"use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import styles from "./page.module.css";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000";
+const TOKEN_KEY = "token";
+const TOKEN_EVENT = "token-change";
+
+const subscribeToken = (onChange) => {
+  if (typeof window === "undefined") return () => {};
+  const handler = () => onChange();
+  window.addEventListener("storage", handler);
+  window.addEventListener(TOKEN_EVENT, handler);
+  return () => {
+    window.removeEventListener("storage", handler);
+    window.removeEventListener(TOKEN_EVENT, handler);
+  };
+};
+
+const getTokenSnapshot = () => {
+  if (typeof window === "undefined") return "";
+  return localStorage.getItem(TOKEN_KEY) || "";
+};
+
+const getTokenServerSnapshot = () => "";
+
+const saveToken = (value) => {
+  if (value) localStorage.setItem(TOKEN_KEY, value);
+  else localStorage.removeItem(TOKEN_KEY);
+  window.dispatchEvent(new Event(TOKEN_EVENT));
+};
 
 const emptyForm = {
   item_id: "",
@@ -16,7 +42,7 @@ const emptyForm = {
 };
 
 export default function Home() {
-  const [token, setToken] = useState("");
+  const token = useSyncExternalStore(subscribeToken, getTokenSnapshot, getTokenServerSnapshot);
   const [username, setUsername] = useState("admin");
   const [password, setPassword] = useState("kelompok3");
   const [items, setItems] = useState([]);
@@ -39,10 +65,21 @@ export default function Home() {
   }, []);
 
   useEffect(() => {
-    const saved = localStorage.getItem("token");
-    if (saved) setToken(saved);
-    fetchItems();
-  }, [fetchItems]);
+    let active = true;
+    (async () => {
+      try {
+        const res = await fetch(`${API_URL}/items`);
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "Gagal mengambil data stok");
+        if (active) setItems(data.items || []);
+      } catch (err) {
+        if (active) setStatus({ type: "error", message: err.message });
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const handleLogin = async (e) => {
     e.preventDefault();
@@ -55,8 +92,7 @@ export default function Home() {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || "Login gagal");
-      setToken(data.access_token);
-      localStorage.setItem("token", data.access_token);
+      saveToken(data.access_token);
       notify("success", "Login berhasil. Token JWT tersimpan.");
     } catch (err) {
       notify("error", err.message);
@@ -66,8 +102,7 @@ export default function Home() {
   };
 
   const handleLogout = () => {
-    setToken("");
-    localStorage.removeItem("token");
+    saveToken("");
     notify("success", "Logout berhasil.");
   };
 
