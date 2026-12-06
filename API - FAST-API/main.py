@@ -1,274 +1,303 @@
-﻿import os
-import sqlite3
-from contextlib import closing
-from datetime import datetime, timedelta, timezone
-from pathlib import Path
-from typing import Optional
 
-from fastapi import Depends, FastAPI, HTTPException, status
+from fastapi import FastAPI, HTTPException, Depends, status
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+from typing import Optional
+from datetime import datetime, timedelta, timezone
 from jose import JWTError, jwt
 from passlib.context import CryptContext
-from pydantic import BaseModel
 
 
-BASE_DIR = Path(__file__).resolve().parent
-DATABASE_FILE = BASE_DIR / "stock.db"
-FRONTEND_BUILD_DIR = BASE_DIR.parent / "frontend" / "out"
 
-SECRET_KEY = os.getenv("SECRET_KEY", "rahasia_super_aman_ganti_dengan_key_acak")
-JWT_ALGORITHM = "HS256"
-ACCESS_TOKEN_EXPIRE_MINUTES = 60
-
-app = FastAPI(title="FastAPI CRUD + JWT - Stok Toko Alfamart", version="1.0.0")
-
+# SILAHKAN DI CLONE DAN DI RUN UNTUK MENCOBA API INI. JANGAN LUPA UNTUK MENGGANTI SECRET_KEY DENGAN KEY YANG LEBIH AMAN.
+#SAYA AKAN CEK DIPERTEMUAN SELANJUTNYA DAN SAYA BERHARAP SEMUA SUDAH BISA MENGGUNAKAN FASTAPI DAN JWT UNTUK AUTENTIKASI DAN CRUD.
+# FASTAPI
+app = FastAPI(
+    title="FastAPI CRUD + JWT",
+    version="1.0.0"
+)
+# CORS
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
         "http://localhost:3000",
         "http://127.0.0.1:3000",
-        "http://192.168.18.66:3000",
     ],
-    allow_origin_regex=r"http://(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+|172\.(1[6-9]|2\d|3[0-1])\.\d+\.\d+):3000",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
-
-password_hasher = CryptContext(schemes=["bcrypt"], deprecated="auto")
-bearer_scheme = HTTPBearer()
-
-
+# JWT CONFIGURATION
+SECRET_KEY = "rahasia_super_aman_ganti_dengan_key_acak"
+ALGORITHM = "HS256"
+ACCESS_TOKEN_EXPIRE_MINUTES = 30
+# PASSWORD HASH
+pwd_context = CryptContext(
+    schemes=["bcrypt"],
+    deprecated="auto"
+)
+# HTTP BEARER
+security = HTTPBearer()
+# MODEL DATA
+class Item(BaseModel):
+    name: Optional[str] = None
+    Umur: Optional[int] = None
+    description: Optional[str] = None
+    price: Optional[float] = None
+# MODEL LOGIN
 class LoginRequest(BaseModel):
     username: str
     password: str
+#Jika ingin mendapatkan hashed password bcrypt dari password seperti agung123, Anda bisa menggunakan Python dengan library bcrypt.
+#pip install bcrypt
+ppwd_context = CryptContext(
+    schemes=["bcrypt"],
+    deprecated="auto"
+)
 
+password = "agung123"
 
-class StockItem(BaseModel):
-    kode_barang: Optional[str] = None
-    nama_produk: Optional[str] = None
-    kategori: Optional[str] = None
-    stok: Optional[int] = None
-    harga: Optional[float] = None
-    satuan: Optional[str] = None
+hashed = pwd_context.hash(password)
 
+print("Password :", password)
+print("Hash     :", hashed)
 
-USER_ACCOUNTS = {
+print(
+    "Verifikasi :",
+    pwd_context.verify(password, hashed)
+)
+# SIMULASI DATABASE USER
+users_db = {
     "admin": {
         "username": "admin",
-        "hashed_password": "$2b$12$8dGEtt7rHsafFaGDIfGYguqnAW9Igv/BGKR.6DmQTXOqTWBZXpj2u",
+        # Password: agung123
+        #hashed password dihasilkan dari bcrypt hash
+        "hashed_password": 
+            "$2b$12$CIbJ.ODZfx3Q/iimd6jhaOZWTrlcRjfR2ZHGe2GaW1Jkksl2BhOXq",
         "role": "admin",
     }
 }
+# SIMULASI DATABASE ITEM
 
-
-def get_database_connection() -> sqlite3.Connection:
-    connection = sqlite3.connect(DATABASE_FILE)
-    connection.row_factory = sqlite3.Row
-    return connection
-
-
-def initialize_database() -> None:
-    with closing(get_database_connection()) as connection:
-        connection.execute(
-            """
-            CREATE TABLE IF NOT EXISTS items (
-                item_id INTEGER PRIMARY KEY,
-                kode_barang TEXT,
-                nama_produk TEXT NOT NULL,
-                kategori TEXT,
-                stok INTEGER,
-                harga REAL,
-                satuan TEXT
-            )
-            """
-        )
-        connection.commit()
-
-
-def verify_password(plain_password: str, hashed_password: str) -> bool:
+items_db = {}
+# VERIFY PASSWORD
+def verify_password(
+    plain_password: str,
+    hashed_password: str
+) -> bool:
     try:
-        return password_hasher.verify(plain_password, hashed_password)
+        return pwd_context.verify(
+            plain_password,
+            hashed_password
+        )
     except Exception:
         return False
-
-
-def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -> str:
-    token_data = data.copy()
-    expire_time = datetime.now(timezone.utc) + (
-        expires_delta or timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
-    )
-    token_data.update({"exp": expire_time})
-    return jwt.encode(token_data, SECRET_KEY, algorithm=JWT_ALGORITHM)
-
-
-def get_authenticated_user(
-    credentials: HTTPAuthorizationCredentials = Depends(bearer_scheme),
+    
+# CREATE JWT TOKEN
+def create_access_token(
+    data: dict,
+    expires_delta: Optional[timedelta] = None
 ):
-    invalid_token_error = HTTPException(
+    to_encode = data.copy()
+    expire = (
+        datetime.now(timezone.utc)
+        +
+        (
+            expires_delta
+            or timedelta(
+                minutes=ACCESS_TOKEN_EXPIRE_MINUTES
+            )
+        )
+    )
+    to_encode.update({
+        "exp": expire
+    })
+    encoded_jwt = jwt.encode(
+        to_encode,
+        SECRET_KEY,
+        algorithm=ALGORITHM
+    )
+    return encoded_jwt
+# GET CURRENT USER
+
+# GET CURRENT USER
+def get_current_user(
+    credentials: HTTPAuthorizationCredentials =
+        Depends(security)
+):
+    credentials_exception = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="Token tidak valid atau telah kedaluwarsa.",
         headers={"WWW-Authenticate": "Bearer"},
     )
+
+    token = credentials.credentials
+
     try:
-        payload = jwt.decode(credentials.credentials, SECRET_KEY, algorithms=[JWT_ALGORITHM])
+        payload = jwt.decode(
+            token,
+            SECRET_KEY,
+            algorithms=[ALGORITHM]
+        )
+
         username = payload.get("sub")
         role = payload.get("role")
+
         if not username or not role:
-            raise invalid_token_error
+            raise credentials_exception
+
     except JWTError:
-        raise invalid_token_error
+        raise credentials_exception
 
-    user = USER_ACCOUNTS.get(username)
+    user = users_db.get(username)
+
     if user is None:
-        raise invalid_token_error
+        raise credentials_exception
+
     return user
-
-
-initialize_database()
-
-
-@app.get("/health")
-async def health_check():
+# ROOT
+@app.get("/")
+async def root():
     return {
-        "message": "FastAPI Stok Toko Alfamart API is running",
+        "message": "FastAPI CRUD API is running",
         "authentication": "JWT",
-        "database": DATABASE_FILE.name,
     }
-
-
+# LOGIN
 @app.post("/login")
-async def login(login_data: LoginRequest):
-    user = USER_ACCOUNTS.get(login_data.username)
-    if user is None or not verify_password(login_data.password, user["hashed_password"]):
-        raise HTTPException(status_code=401, detail="Username atau password salah")
-
-    access_token = create_access_token({"sub": user["username"], "role": user["role"]})
-    return {"access_token": access_token, "token_type": "bearer"}
-
-
+async def login(
+    request: LoginRequest
+):
+    user = users_db.get(
+        request.username
+    )
+    # Username tidak ditemukan
+    if user is None:
+        raise HTTPException(
+            status_code=401,
+            detail="Username atau password salah",
+        )
+    # Cek password
+    password_valid = verify_password(
+        request.password,
+        user["hashed_password"]
+    )
+    if not password_valid:
+        raise HTTPException(
+            status_code=401,
+            detail="Username atau password salah",
+        )
+    # Generate JWT
+    access_token = create_access_token({
+        "sub":
+            user["username"],
+        "role":
+            user["role"],
+    })
+    return {
+        "access_token":
+            access_token,
+        "token_type":
+            "bearer",
+    }
+# CEK USER LOGIN
 @app.get("/me")
-async def get_current_account(current_user: dict = Depends(get_authenticated_user)):
-    return {"username": current_user["username"], "role": current_user["role"]}
+async def get_me(
+    current_user: dict =
+        Depends(get_current_user)
 
-
-@app.get("/items")
-async def get_all_items():
-    with closing(get_database_connection()) as connection:
-        rows = connection.execute("SELECT * FROM items ORDER BY item_id").fetchall()
-    return {"items": [dict(row) for row in rows]}
-
-
+):
+    return {
+        "username":
+            current_user["username"],
+        "role":
+            current_user["role"],
+    }
+# CREATE - POST
+# WAJIB JWT SUDAH LOGIN
 @app.post("/items/{item_id}")
-async def create_stock_item(
+async def create_item(
     item_id: int,
-    item: StockItem,
-    current_user: dict = Depends(get_authenticated_user),
+    item: Item,
+    current_user: dict =
+        Depends(get_current_user)
 ):
-    item_data = item.model_dump()
-    with closing(get_database_connection()) as connection:
-        existing = connection.execute(
-            "SELECT 1 FROM items WHERE item_id = ?", (item_id,)
-        ).fetchone()
-        if existing:
-            raise HTTPException(status_code=409, detail="Item sudah ada")
-
-        connection.execute(
-            """
-            INSERT INTO items (item_id, kode_barang, nama_produk, kategori, stok, harga, satuan)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                item_id,
-                item_data["kode_barang"],
-                item_data["nama_produk"],
-                item_data["kategori"],
-                item_data["stok"],
-                item_data["harga"],
-                item_data["satuan"],
-            ),
+    if item_id in items_db:
+        raise HTTPException(
+            status_code=409,
+            detail="Item already exists"
         )
-        connection.commit()
-        row = connection.execute("SELECT * FROM items WHERE item_id = ?", (item_id,)).fetchone()
-
+    items_db[item_id] = item.model_dump()
     return {
-        "message": f"Item berhasil dibuat oleh {current_user['username']}",
-        "item_id": item_id,
-        "item": dict(row),
+        "message":
+            f"Item created successfully by "
+            f"{current_user['username']}",
+
+        "item":
+            items_db[item_id],
     }
-
-
+# READ - GET
+# TIDAK WAJIB JWT
 @app.get("/items/{item_id}")
-async def get_stock_item(item_id: int):
-    with closing(get_database_connection()) as connection:
-        row = connection.execute("SELECT * FROM items WHERE item_id = ?", (item_id,)).fetchone()
-    if row is None:
-        raise HTTPException(status_code=404, detail="Item tidak ditemukan")
-    return {"item_id": item_id, "item": dict(row)}
-
-
-@app.put("/items/{item_id}")
-async def update_stock_item(
-    item_id: int,
-    item: StockItem,
-    current_user: dict = Depends(get_authenticated_user),
+async def read_item(
+    item_id: int
 ):
-    item_data = item.model_dump()
-    with closing(get_database_connection()) as connection:
-        existing = connection.execute(
-            "SELECT 1 FROM items WHERE item_id = ?", (item_id,)
-        ).fetchone()
-        if existing is None:
-            raise HTTPException(status_code=404, detail="Item tidak ditemukan")
-
-        connection.execute(
-            """
-            UPDATE items
-            SET kode_barang = ?, nama_produk = ?, kategori = ?, stok = ?, harga = ?, satuan = ?
-            WHERE item_id = ?
-            """,
-            (
-                item_data["kode_barang"],
-                item_data["nama_produk"],
-                item_data["kategori"],
-                item_data["stok"],
-                item_data["harga"],
-                item_data["satuan"],
-                item_id,
-            ),
+    if item_id not in items_db:
+        raise HTTPException(
+            status_code=404,
+            detail="Item nggak Ada"
         )
-        connection.commit()
-        row = connection.execute("SELECT * FROM items WHERE item_id = ?", (item_id,)).fetchone()
-
     return {
-        "message": f"Item berhasil diubah oleh {current_user['username']}",
-        "item_id": item_id,
-        "item": dict(row),
+        "item_id":
+            item_id,
+        "item":
+            items_db[item_id],
     }
-
-
-@app.delete("/items/{item_id}")
-async def delete_stock_item(
+# UPDATE - PUT
+# WAJIB JWT
+@app.put("/items/{item_id}")
+async def update_item(
     item_id: int,
-    current_user: dict = Depends(get_authenticated_user),
+    item: Item,
+    current_user: dict =
+        Depends(get_current_user)
 ):
-    with closing(get_database_connection()) as connection:
-        row = connection.execute("SELECT * FROM items WHERE item_id = ?", (item_id,)).fetchone()
-        if row is None:
-            raise HTTPException(status_code=404, detail="Item tidak ditemukan")
-
-        deleted_item = dict(row)
-        connection.execute("DELETE FROM items WHERE item_id = ?", (item_id,))
-        connection.commit()
-
+    if item_id not in items_db:
+        raise HTTPException(
+            status_code=404,
+            detail="Item not found"
+        )
+    items_db[item_id] = item.model_dump()
     return {
-        "message": f"Item berhasil dihapus oleh {current_user['username']}",
-        "item_id": item_id,
-        "deleted_item": deleted_item,
+        "message":
+            f"Item updated successfully by "
+            f"{current_user['username']}",
+        "item":
+            items_db[item_id],
+    }
+# DELETE
+# WAJIB JWT
+@app.delete("/items/{item_id}")
+async def delete_item(
+    item_id: int,
+    current_user: dict =
+        Depends(get_current_user)
+):
+    if item_id not in items_db:
+        raise HTTPException(
+            status_code=404,
+            detail="Item not found"
+        )
+    deleted_item = items_db.pop(
+        item_id
+    )
+    return {
+        "message":
+            f"Item deleted successfully by "
+            f"{current_user['username']}",
+
+        "deleted_item":
+            deleted_item,
     }
 
-
-if FRONTEND_BUILD_DIR.is_dir():
-    app.mount("/", StaticFiles(directory=FRONTEND_BUILD_DIR, html=True), name="frontend")
+#pip install fastapi uvicorn python-jose[cryptography] passlib[bcrypt]
