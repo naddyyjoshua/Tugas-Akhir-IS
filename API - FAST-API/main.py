@@ -26,12 +26,7 @@ app = FastAPI(title="FastAPI CRUD + JWT - Stok Toko Alfamart", version="1.0.0")
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:3000",
-        "http://127.0.0.1:3000",
-        "http://192.168.18.66:3000",
-    ],
-    allow_origin_regex=r"http://(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+|172\.(1[6-9]|2\d|3[0-1])\.\d+\.\d+):3000",
+    allow_origin_regex=r"(http://(localhost|127\.0\.0\.1|192\.168\.\d{1,3}(\.\d{1,3}){2}|10\.\d{1,3}(\.\d{1,3}){2}|172\.(1[6-9]|2\d|3[0-1])(\.\d{1,3}){2})(:\d+)?|null)",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -91,6 +86,12 @@ def initialize_database() -> None:
 def verify_password(plain_password: str, hashed_password: str) -> bool:
     try:
         return password_hasher.verify(plain_password, hashed_password)
+    except Exception:
+        pass
+    try:
+        import bcrypt
+
+        return bcrypt.checkpw(plain_password.encode("utf-8"), hashed_password.encode("utf-8"))
     except Exception:
         return False
 
