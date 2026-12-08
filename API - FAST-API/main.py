@@ -1,275 +1,687 @@
-﻿import os
+﻿
 import sqlite3
-from contextlib import closing
-from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
-from fastapi import Depends, FastAPI, HTTPException, status
+from fastapi import FastAPI, HTTPException, Depends, status
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
 from jose import JWTError, jwt
 from passlib.context import CryptContext
-from pydantic import BaseModel
 
 
-BASE_DIR = Path(__file__).resolve().parent
-DATABASE_FILE = BASE_DIR / "stock.db"
-FRONTEND_BUILD_DIR = BASE_DIR.parent / "frontend" / "out"
+# =====================================================
+# 1. KONFIGURASI APLIKASI
+# =====================================================
 
-SECRET_KEY = os.getenv("SECRET_KEY", "rahasia_super_aman_ganti_dengan_key_acak")
-JWT_ALGORITHM = "HS256"
-ACCESS_TOKEN_EXPIRE_MINUTES = 60
-
-app = FastAPI(title="FastAPI CRUD + JWT - Stok Toko Alfamart", version="1.0.0")
+app = FastAPI(
+    title="AlfaStock - Inventory Management API",
+    description="API manajemen persediaan produk dengan JWT",
+    version="2.0.0"
+)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origin_regex=r"(http://(localhost|127\.0\.0\.1|192\.168\.\d{1,3}(\.\d{1,3}){2}|10\.\d{1,3}(\.\d{1,3}){2}|172\.(1[6-9]|2\d|3[0-1])(\.\d{1,3}){2})(:\d+)?|null)",
+    allow_origins=[
+        "http://localhost:3000",
+        "http://127.0.0.1:3000",
+    ],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-password_hasher = CryptContext(schemes=["bcrypt"], deprecated="auto")
-bearer_scheme = HTTPBearer()
 
+# =====================================================
+# 2. KONFIGURASI JWT
+# =====================================================
+
+SECRET_KEY = "rahasia_super_aman_ganti_dengan_key_acak"
+ALGORITHM = "HS256"
+ACCESS_TOKEN_EXPIRE_MINUTES = 30
+
+pwd_context = CryptContext(
+    schemes=["bcrypt"],
+    deprecated="auto"
+)
+
+security = HTTPBearer()
+
+
+# =====================================================
+# 3. DATABASE SQLITE
+# =====================================================
+
+DB_PATH = Path(__file__).resolve().parent / "stock.db"
+
+
+@contextmanager
+def get_db():
+    conn = sqlite3.connect(DB_PATH, timeout=10)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
+
+    try:
+        with conn:
+            yield conn
+    finally:
+        conn.close()
+
+
+def init_db():
+    with get_db() as conn:
+
+        # Tabel produk
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS items (
+                item_id INTEGER PRIMARY KEY,
+                kode_barang TEXT,
+                nama_produk TEXT NOT NULL,
+                kategori TEXT,
+                stok INTEGER NOT NULL DEFAULT 0,
+                harga REAL,
+                satuan TEXT,
+                created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+
+        # Tabel riwayat transaksi stok
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS stock_movements (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                item_id INTEGER,
+                nama_produk TEXT NOT NULL,
+                jenis TEXT NOT NULL
+                    CHECK (jenis IN ('masuk', 'keluar', 'penyesuaian')),
+                jumlah INTEGER NOT NULL,
+                stok_sebelum INTEGER NOT NULL,
+                stok_sesudah INTEGER NOT NULL,
+                catatan TEXT,
+                username TEXT,
+                created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY (item_id)
+                    REFERENCES items(item_id)
+                    ON DELETE SET NULL
+            )
+        """)
+
+        # Indeks untuk mempercepat pencarian riwayat
+        conn.execute("""
+            CREATE INDEX IF NOT EXISTS idx_stock_item
+            ON stock_movements(item_id)
+        """)
+
+        conn.execute("""
+            CREATE INDEX IF NOT EXISTS idx_stock_date
+            ON stock_movements(created_at)
+        """)
+
+
+# Membuat database dan tabel otomatis
+init_db()
+
+
+# =====================================================
+# 4. MODEL DATA
+# =====================================================
 
 class LoginRequest(BaseModel):
     username: str
     password: str
 
 
-class StockItem(BaseModel):
+class Item(BaseModel):
     kode_barang: Optional[str] = None
-    nama_produk: Optional[str] = None
+    nama_produk: str
     kategori: Optional[str] = None
-    stok: Optional[int] = None
-    harga: Optional[float] = None
+    stok: Optional[int] = Field(default=0, ge=0)
+    harga: Optional[float] = Field(default=None, ge=0)
     satuan: Optional[str] = None
 
 
-USER_ACCOUNTS = {
+class StockMovement(BaseModel):
+    item_id: int = Field(gt=0)
+    jenis: str
+    jumlah: int
+    catatan: Optional[str] = None
+
+
+# =====================================================
+# 5. DATA USER ADMIN
+# =====================================================
+
+users_db = {
     "admin": {
         "username": "admin",
-        "hashed_password": "$2b$12$8dGEtt7rHsafFaGDIfGYguqnAW9Igv/BGKR.6DmQTXOqTWBZXpj2u",
+        # Password: agung123
+        "hashed_password":
+            "$2b$12$CIbJ.ODZfx3Q/iimd6jhaOZWTrlcRjfR2ZHGe2GaW1Jkksl2BhOXq",
         "role": "admin",
     }
 }
 
 
-def get_database_connection() -> sqlite3.Connection:
-    connection = sqlite3.connect(DATABASE_FILE)
-    connection.row_factory = sqlite3.Row
-    return connection
+# =====================================================
+# 6. AUTENTIKASI PASSWORD DAN JWT
+# =====================================================
 
-
-def initialize_database() -> None:
-    with closing(get_database_connection()) as connection:
-        connection.execute(
-            """
-            CREATE TABLE IF NOT EXISTS items (
-                item_id INTEGER PRIMARY KEY,
-                kode_barang TEXT,
-                nama_produk TEXT NOT NULL,
-                kategori TEXT,
-                stok INTEGER,
-                harga REAL,
-                satuan TEXT
-            )
-            """
+def verify_password(plain_password, hashed_password):
+    try:
+        return pwd_context.verify(
+            plain_password,
+            hashed_password
         )
-        connection.commit()
-
-
-def verify_password(plain_password: str, hashed_password: str) -> bool:
-    try:
-        return password_hasher.verify(plain_password, hashed_password)
-    except Exception:
-        pass
-    try:
-        import bcrypt
-
-        return bcrypt.checkpw(plain_password.encode("utf-8"), hashed_password.encode("utf-8"))
     except Exception:
         return False
 
 
-def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -> str:
-    token_data = data.copy()
-    expire_time = datetime.now(timezone.utc) + (
-        expires_delta or timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
+def create_access_token(data: dict):
+    to_encode = data.copy()
+
+    expire = datetime.now(timezone.utc) + timedelta(
+        minutes=ACCESS_TOKEN_EXPIRE_MINUTES
     )
-    token_data.update({"exp": expire_time})
-    return jwt.encode(token_data, SECRET_KEY, algorithm=JWT_ALGORITHM)
+
+    to_encode.update({"exp": expire})
+
+    return jwt.encode(
+        to_encode,
+        SECRET_KEY,
+        algorithm=ALGORITHM
+    )
 
 
-def get_authenticated_user(
-    credentials: HTTPAuthorizationCredentials = Depends(bearer_scheme),
+def get_current_user(
+    credentials: HTTPAuthorizationCredentials = Depends(security)
 ):
-    invalid_token_error = HTTPException(
+    credentials_exception = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="Token tidak valid atau telah kedaluwarsa.",
         headers={"WWW-Authenticate": "Bearer"},
     )
+
     try:
-        payload = jwt.decode(credentials.credentials, SECRET_KEY, algorithms=[JWT_ALGORITHM])
+        payload = jwt.decode(
+            credentials.credentials,
+            SECRET_KEY,
+            algorithms=[ALGORITHM]
+        )
+
         username = payload.get("sub")
         role = payload.get("role")
-        if not username or not role:
-            raise invalid_token_error
-    except JWTError:
-        raise invalid_token_error
 
-    user = USER_ACCOUNTS.get(username)
+        if not username or not role:
+            raise credentials_exception
+
+    except JWTError:
+        raise credentials_exception
+
+    user = users_db.get(username)
+
     if user is None:
-        raise invalid_token_error
+        raise credentials_exception
+
     return user
 
 
-initialize_database()
+# =====================================================
+# 7. ROOT API
+# =====================================================
 
-
-@app.get("/health")
-async def health_check():
+@app.get("/")
+def root():
     return {
-        "message": "FastAPI Stok Toko Alfamart API is running",
-        "authentication": "JWT",
-        "database": DATABASE_FILE.name,
+        "message": "AlfaStock API is running",
+        "version": "2.0.0",
+        "database": "SQLite",
+        "authentication": "JWT"
     }
 
+
+# =====================================================
+# 8. LOGIN
+# =====================================================
 
 @app.post("/login")
-async def login(login_data: LoginRequest):
-    user = USER_ACCOUNTS.get(login_data.username)
-    if user is None or not verify_password(login_data.password, user["hashed_password"]):
-        raise HTTPException(status_code=401, detail="Username atau password salah")
+def login(request: LoginRequest):
 
-    access_token = create_access_token({"sub": user["username"], "role": user["role"]})
-    return {"access_token": access_token, "token_type": "bearer"}
+    user = users_db.get(request.username)
 
+    if user is None:
+        raise HTTPException(
+            status_code=401,
+            detail="Username atau password salah"
+        )
+
+    if not verify_password(
+        request.password,
+        user["hashed_password"]
+    ):
+        raise HTTPException(
+            status_code=401,
+            detail="Username atau password salah"
+        )
+
+    access_token = create_access_token({
+        "sub": user["username"],
+        "role": user["role"]
+    })
+
+    return {
+        "access_token": access_token,
+        "token_type": "bearer"
+    }
+
+
+# =====================================================
+# 9. CEK USER LOGIN
+# =====================================================
 
 @app.get("/me")
-async def get_current_account(current_user: dict = Depends(get_authenticated_user)):
-    return {"username": current_user["username"], "role": current_user["role"]}
+def get_me(
+    current_user: dict = Depends(get_current_user)
+):
+    return {
+        "username": current_user["username"],
+        "role": current_user["role"]
+    }
 
+
+# =====================================================
+# 10. READ SEMUA PRODUK
+# =====================================================
 
 @app.get("/items")
-async def get_all_items():
-    with closing(get_database_connection()) as connection:
-        rows = connection.execute("SELECT * FROM items ORDER BY item_id").fetchall()
-    return {"items": [dict(row) for row in rows]}
+def get_all_items():
 
+    with get_db() as conn:
+        rows = conn.execute("""
+            SELECT *
+            FROM items
+            ORDER BY item_id ASC
+        """).fetchall()
+
+    return [dict(row) for row in rows]
+
+
+# =====================================================
+# 11. CREATE PRODUK
+# =====================================================
 
 @app.post("/items/{item_id}")
-async def create_stock_item(
+def create_item(
     item_id: int,
-    item: StockItem,
-    current_user: dict = Depends(get_authenticated_user),
+    item: Item,
+    current_user: dict = Depends(get_current_user)
 ):
-    item_data = item.model_dump()
-    with closing(get_database_connection()) as connection:
-        existing = connection.execute(
-            "SELECT 1 FROM items WHERE item_id = ?", (item_id,)
-        ).fetchone()
-        if existing:
-            raise HTTPException(status_code=409, detail="Item sudah ada")
 
-        connection.execute(
-            """
-            INSERT INTO items (item_id, kode_barang, nama_produk, kategori, stok, harga, satuan)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                item_id,
-                item_data["kode_barang"],
-                item_data["nama_produk"],
-                item_data["kategori"],
-                item_data["stok"],
-                item_data["harga"],
-                item_data["satuan"],
-            ),
+    data = item.model_dump()
+
+    if not data["nama_produk"].strip():
+        raise HTTPException(
+            status_code=400,
+            detail="Nama produk wajib diisi."
         )
-        connection.commit()
-        row = connection.execute("SELECT * FROM items WHERE item_id = ?", (item_id,)).fetchone()
+
+    try:
+        with get_db() as conn:
+
+            conn.execute("""
+                INSERT INTO items (
+                    item_id,
+                    kode_barang,
+                    nama_produk,
+                    kategori,
+                    stok,
+                    harga,
+                    satuan
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+            """, (
+                item_id,
+                data["kode_barang"],
+                data["nama_produk"].strip(),
+                data["kategori"],
+                data["stok"] if data["stok"] is not None else 0,
+                data["harga"],
+                data["satuan"]
+            ))
+
+    except sqlite3.IntegrityError:
+        raise HTTPException(
+            status_code=409,
+            detail="ID item sudah digunakan."
+        )
 
     return {
-        "message": f"Item berhasil dibuat oleh {current_user['username']}",
-        "item_id": item_id,
-        "item": dict(row),
+        "message": "Produk berhasil ditambahkan.",
+        "item_id": item_id
     }
 
+
+# =====================================================
+# 12. READ DETAIL PRODUK
+# =====================================================
 
 @app.get("/items/{item_id}")
-async def get_stock_item(item_id: int):
-    with closing(get_database_connection()) as connection:
-        row = connection.execute("SELECT * FROM items WHERE item_id = ?", (item_id,)).fetchone()
-    if row is None:
-        raise HTTPException(status_code=404, detail="Item tidak ditemukan")
-    return {"item_id": item_id, "item": dict(row)}
+def read_item(item_id: int):
 
+    with get_db() as conn:
+        row = conn.execute("""
+            SELECT *
+            FROM items
+            WHERE item_id = ?
+        """, (item_id,)).fetchone()
+
+    if row is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Produk tidak ditemukan."
+        )
+
+    return dict(row)
+
+
+# =====================================================
+# 13. UPDATE PRODUK
+# =====================================================
 
 @app.put("/items/{item_id}")
-async def update_stock_item(
+def update_item(
     item_id: int,
-    item: StockItem,
-    current_user: dict = Depends(get_authenticated_user),
+    item: Item,
+    current_user: dict = Depends(get_current_user)
 ):
-    item_data = item.model_dump()
-    with closing(get_database_connection()) as connection:
-        existing = connection.execute(
-            "SELECT 1 FROM items WHERE item_id = ?", (item_id,)
-        ).fetchone()
-        if existing is None:
-            raise HTTPException(status_code=404, detail="Item tidak ditemukan")
 
-        connection.execute(
-            """
-            UPDATE items
-            SET kode_barang = ?, nama_produk = ?, kategori = ?, stok = ?, harga = ?, satuan = ?
-            WHERE item_id = ?
-            """,
-            (
-                item_data["kode_barang"],
-                item_data["nama_produk"],
-                item_data["kategori"],
-                item_data["stok"],
-                item_data["harga"],
-                item_data["satuan"],
-                item_id,
-            ),
+    data = item.model_dump()
+
+    if not data["nama_produk"].strip():
+        raise HTTPException(
+            status_code=400,
+            detail="Nama produk wajib diisi."
         )
-        connection.commit()
-        row = connection.execute("SELECT * FROM items WHERE item_id = ?", (item_id,)).fetchone()
+
+    with get_db() as conn:
+
+        existing = conn.execute("""
+            SELECT item_id
+            FROM items
+            WHERE item_id = ?
+        """, (item_id,)).fetchone()
+
+        if existing is None:
+            raise HTTPException(
+                status_code=404,
+                detail="Produk tidak ditemukan."
+            )
+
+        conn.execute("""
+            UPDATE items
+            SET
+                kode_barang = ?,
+                nama_produk = ?,
+                kategori = ?,
+                stok = ?,
+                harga = ?,
+                satuan = ?,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE item_id = ?
+        """, (
+            data["kode_barang"],
+            data["nama_produk"].strip(),
+            data["kategori"],
+            data["stok"] if data["stok"] is not None else 0,
+            data["harga"],
+            data["satuan"],
+            item_id
+        ))
 
     return {
-        "message": f"Item berhasil diubah oleh {current_user['username']}",
-        "item_id": item_id,
-        "item": dict(row),
+        "message": "Produk berhasil diperbarui."
     }
 
+
+# =====================================================
+# 14. DELETE PRODUK
+# =====================================================
 
 @app.delete("/items/{item_id}")
-async def delete_stock_item(
+def delete_item(
     item_id: int,
-    current_user: dict = Depends(get_authenticated_user),
+    current_user: dict = Depends(get_current_user)
 ):
-    with closing(get_database_connection()) as connection:
-        row = connection.execute("SELECT * FROM items WHERE item_id = ?", (item_id,)).fetchone()
-        if row is None:
-            raise HTTPException(status_code=404, detail="Item tidak ditemukan")
 
-        deleted_item = dict(row)
-        connection.execute("DELETE FROM items WHERE item_id = ?", (item_id,))
-        connection.commit()
+    with get_db() as conn:
+
+        existing = conn.execute("""
+            SELECT *
+            FROM items
+            WHERE item_id = ?
+        """, (item_id,)).fetchone()
+
+        if existing is None:
+            raise HTTPException(
+                status_code=404,
+                detail="Produk tidak ditemukan."
+            )
+
+        conn.execute("""
+            DELETE FROM items
+            WHERE item_id = ?
+        """, (item_id,))
 
     return {
-        "message": f"Item berhasil dihapus oleh {current_user['username']}",
-        "item_id": item_id,
-        "deleted_item": deleted_item,
+        "message": "Produk berhasil dihapus.",
+        "deleted_item": dict(existing)
     }
 
 
-if FRONTEND_BUILD_DIR.is_dir():
-    app.mount("/", StaticFiles(directory=FRONTEND_BUILD_DIR, html=True), name="frontend")
+# =====================================================
+# 15. TRANSAKSI STOK MASUK, KELUAR, PENYESUAIAN
+# =====================================================
+
+@app.post("/stock-movements")
+def create_stock_movement(
+    movement: StockMovement,
+    current_user: dict = Depends(get_current_user)
+):
+
+    jenis = movement.jenis.lower().strip()
+    jumlah = movement.jumlah
+
+    if jenis not in ["masuk", "keluar", "penyesuaian"]:
+        raise HTTPException(
+            status_code=400,
+            detail="Jenis transaksi tidak valid."
+        )
+
+    if jenis in ["masuk", "keluar"] and jumlah <= 0:
+        raise HTTPException(
+            status_code=400,
+            detail="Jumlah stok masuk dan keluar harus lebih dari 0."
+        )
+
+    if jenis == "penyesuaian" and jumlah == 0:
+        raise HTTPException(
+            status_code=400,
+            detail="Penyesuaian stok tidak boleh 0."
+        )
+
+    with get_db() as conn:
+
+        item = conn.execute("""
+            SELECT *
+            FROM items
+            WHERE item_id = ?
+        """, (movement.item_id,)).fetchone()
+
+        if item is None:
+            raise HTTPException(
+                status_code=404,
+                detail="Produk tidak ditemukan."
+            )
+
+        stok_sebelum = int(item["stok"] or 0)
+
+        # Menghitung perubahan stok
+        if jenis == "masuk":
+            stok_sesudah = stok_sebelum + jumlah
+
+        elif jenis == "keluar":
+            stok_sesudah = stok_sebelum - jumlah
+
+        else:
+            stok_sesudah = stok_sebelum + jumlah
+
+        if stok_sesudah < 0:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Stok tidak mencukupi. Stok tersedia: {stok_sebelum}."
+            )
+
+        # Memperbarui jumlah stok
+        conn.execute("""
+            UPDATE items
+            SET
+                stok = ?,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE item_id = ?
+        """, (
+            stok_sesudah,
+            movement.item_id
+        ))
+
+        # Menyimpan riwayat transaksi
+        cursor = conn.execute("""
+            INSERT INTO stock_movements (
+                item_id,
+                nama_produk,
+                jenis,
+                jumlah,
+                stok_sebelum,
+                stok_sesudah,
+                catatan,
+                username
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        """, (
+            movement.item_id,
+            item["nama_produk"],
+            jenis,
+            jumlah,
+            stok_sebelum,
+            stok_sesudah,
+            movement.catatan,
+            current_user["username"]
+        ))
+
+        movement_id = cursor.lastrowid
+
+    return {
+        "message": "Transaksi stok berhasil disimpan.",
+        "transaction_id": movement_id,
+        "nama_produk": item["nama_produk"],
+        "jenis": jenis,
+        "jumlah": jumlah,
+        "stok_sebelum": stok_sebelum,
+        "stok_sesudah": stok_sesudah
+    }
+
+
+# =====================================================
+# 16. RIWAYAT TRANSAKSI STOK
+# =====================================================
+
+@app.get("/stock-movements")
+def get_stock_movements(
+    current_user: dict = Depends(get_current_user)
+):
+
+    with get_db() as conn:
+        rows = conn.execute("""
+            SELECT
+                id,
+                item_id,
+                nama_produk,
+                jenis,
+                jumlah,
+                stok_sebelum,
+                stok_sesudah,
+                catatan,
+                username,
+                created_at
+            FROM stock_movements
+            ORDER BY id DESC
+        """).fetchall()
+
+    return [dict(row) for row in rows]
+
+
+# =====================================================
+# 17. RINGKASAN STOK
+# =====================================================
+
+@app.get("/stock-summary")
+def get_stock_summary(
+    current_user: dict = Depends(get_current_user)
+):
+
+    with get_db() as conn:
+
+        total_produk = conn.execute("""
+            SELECT COUNT(*) AS total FROM items
+        """).fetchone()["total"]
+
+        total_stok = conn.execute("""
+            SELECT COALESCE(SUM(stok), 0) AS total FROM items
+        """).fetchone()["total"]
+
+        stok_menipis = conn.execute("""
+            SELECT COUNT(*) AS total
+            FROM items
+            WHERE stok <= 5
+        """).fetchone()["total"]
+
+        total_masuk = conn.execute("""
+            SELECT COALESCE(SUM(jumlah), 0) AS total
+            FROM stock_movements
+            WHERE jenis = 'masuk'
+        """).fetchone()["total"]
+
+        total_keluar = conn.execute("""
+            SELECT COALESCE(SUM(jumlah), 0) AS total
+            FROM stock_movements
+            WHERE jenis = 'keluar'
+        """).fetchone()["total"]
+
+    return {
+        "total_produk": total_produk,
+        "total_stok": total_stok,
+        "stok_menipis": stok_menipis,
+        "total_stok_masuk": total_masuk,
+        "total_stok_keluar": total_keluar
+    }
+
+
+# =====================================================
+# 18. PRODUK DENGAN STOK MENIPIS
+# =====================================================
+
+@app.get("/low-stock")
+def get_low_stock(
+    current_user: dict = Depends(get_current_user)
+):
+
+    with get_db() as conn:
+        rows = conn.execute("""
+            SELECT *
+            FROM items
+            WHERE stok <= 5
+            ORDER BY stok ASC
+        """).fetchall()
+
+    return [dict(row) for row in rows]

@@ -4,16 +4,13 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import styles from "./page.module.css";
 
-const CONFIGURED_API_URL = (process.env.NEXT_PUBLIC_API_URL || "").trim().replace(/\/$/, "");
-const API = (() => {
-  if (CONFIGURED_API_URL) return CONFIGURED_API_URL;
-  if (typeof window === "undefined") return "";
-  if (window.location.port === "3000") {
-    return `${window.location.protocol}//${window.location.hostname}:8000`;
-  }
-  if (window.location.protocol === "file:") return "http://127.0.0.1:8000";
-  return "";
-})();
+const CONFIGURED_API_URL = process.env.NEXT_PUBLIC_API_URL;
+const API =
+  CONFIGURED_API_URL && !/127\.0\.0\.1|localhost/.test(CONFIGURED_API_URL)
+    ? CONFIGURED_API_URL
+    : typeof window !== "undefined"
+      ? `${window.location.protocol}//${window.location.hostname}:8000`
+      : "http://127.0.0.1:8000";
 
 const TOKEN_STORAGE_KEY = "token";
 const TOKEN_CHANGE_EVENT = "token-change";
@@ -117,10 +114,7 @@ export default function Home() {
       setPassword("");
       notify("Login berhasil!");
     } catch (err) {
-      const hint = err.message === "Failed to fetch"
-        ? `Tidak bisa konek ke server (${API || window.location.origin || "http://127.0.0.1:8000"}). Pastikan backend jalan di port 8000.`
-        : err.message;
-      notify(hint, true);
+      notify(err.message, true);
     } finally {
       setLoading(false);
     }
@@ -145,10 +139,10 @@ export default function Home() {
 
       setItems(Array.isArray(data) ? data : data.items || []);
     } catch (err) {
-      const hint = err.message === "Failed to fetch"
-        ? `Tidak bisa konek ke server (${API || window.location.origin || "http://127.0.0.1:8000"}). Pastikan backend jalan di port 8000.`
-        : `Gagal mengambil data: ${err.message}.`;
-      notify(hint, true);
+      notify(
+        `Gagal mengambil data: ${err.message}. Periksa endpoint GET /items pada backend.`,
+        true
+      );
     }
   }
 
