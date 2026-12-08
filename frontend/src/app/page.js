@@ -1,17 +1,27 @@
-﻿
+
 "use client";
 
 import { useEffect, useState, useSyncExternalStore } from "react";
 import styles from "./page.module.css";
+import ManajemenStok from "./components/ManajemenStok";
 
-const CONFIGURED_API_URL = (process.env.NEXT_PUBLIC_API_URL || "").trim().replace(/\/$/, "");
+const CONFIGURED_API_URL = (process.env.NEXT_PUBLIC_API_URL || "")
+  .trim()
+  .replace(/\/$/, "");
+
 const API = (() => {
   if (CONFIGURED_API_URL) return CONFIGURED_API_URL;
+
   if (typeof window === "undefined") return "";
+
   if (window.location.port === "3000") {
     return `${window.location.protocol}//${window.location.hostname}:8000`;
   }
-  if (window.location.protocol === "file:") return "http://127.0.0.1:8000";
+
+  if (window.location.protocol === "file:") {
+    return "http://127.0.0.1:8000";
+  }
+
   return "";
 })();
 
@@ -20,9 +30,12 @@ const TOKEN_CHANGE_EVENT = "token-change";
 
 const subscribeToTokenChanges = (onChange) => {
   if (typeof window === "undefined") return () => {};
+
   const handleChange = () => onChange();
+
   window.addEventListener("storage", handleChange);
   window.addEventListener(TOKEN_CHANGE_EVENT, handleChange);
+
   return () => {
     window.removeEventListener("storage", handleChange);
     window.removeEventListener(TOKEN_CHANGE_EVENT, handleChange);
@@ -37,8 +50,12 @@ const getStoredToken = () => {
 const getServerToken = () => "";
 
 const storeToken = (tokenValue) => {
-  if (tokenValue) localStorage.setItem(TOKEN_STORAGE_KEY, tokenValue);
-  else localStorage.removeItem(TOKEN_STORAGE_KEY);
+  if (tokenValue) {
+    localStorage.setItem(TOKEN_STORAGE_KEY, tokenValue);
+  } else {
+    localStorage.removeItem(TOKEN_STORAGE_KEY);
+  }
+
   window.dispatchEvent(new Event(TOKEN_CHANGE_EVENT));
 };
 
@@ -52,6 +69,16 @@ const CATEGORY_OPTIONS = [
 
 const UNIT_OPTIONS = ["pcs", "botol", "dus"];
 
+const emptyForm = {
+  item_id: "",
+  kode_barang: "",
+  nama_produk: "",
+  kategori: "",
+  stok: "",
+  harga: "",
+  satuan: "",
+};
+
 const formatRupiahInput = (value) => {
   const digits = String(value).replace(/\D/g, "");
   if (!digits) return "";
@@ -63,45 +90,50 @@ const parseRupiahInput = (value) => {
   return digits === "" ? null : Number(digits);
 };
 
-const emptyForm = {
-  item_id: "",
-  kode_barang: "",
-  nama_produk: "",
-  kategori: "",
-  stok: "",
-  harga: "",
-  satuan: "",
-};
+async function readResponse(response) {
+  const text = await response.text();
+
+  try {
+    return text ? JSON.parse(text) : {};
+  } catch {
+    return { detail: text };
+  }
+}
 
 export default function Home() {
-  const token = useSyncExternalStore(subscribeToTokenChanges, getStoredToken, getServerToken);
+  const token = useSyncExternalStore(
+    subscribeToTokenChanges,
+    getStoredToken,
+    getServerToken
+  );
+
+  const [activeView, setActiveView] = useState("dashboard");
+
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
+
   const [items, setItems] = useState([]);
+  const [lowStockItems, setLowStockItems] = useState([]);
+  const [recentMovements, setRecentMovements] = useState([]);
+
   const [form, setForm] = useState(emptyForm);
   const [editingId, setEditingId] = useState(null);
+
   const [message, setMessage] = useState("");
   const [error, setError] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [saving, setSaving] = useState(false);
 
-  const notify = (text, isError = false) => {
+  function notify(text, isError = false) {
     setMessage(text);
     setError(isError);
-  };
-
-  async function getData(response) {
-    const text = await response.text();
-    try {
-      return text ? JSON.parse(text) : {};
-    } catch {
-      return { detail: text };
-    }
   }
 
-  async function login(e) {
-    e.preventDefault();
+  async function login(event) {
+    event.preventDefault();
     setLoading(true);
+    setMessage("");
 
     try {
       const response = await fetch(`${API}/login`, {
@@ -110,16 +142,21 @@ export default function Home() {
         body: JSON.stringify({ username, password }),
       });
 
-      const data = await getData(response);
-      if (!response.ok) throw new Error(data.detail || "Login gagal.");
+      const data = await readResponse(response);
+
+      if (!response.ok) {
+        throw new Error(data.detail || "Login gagal.");
+      }
 
       storeToken(data.access_token);
       setPassword("");
       notify("Login berhasil!");
     } catch (err) {
-      const hint = err.message === "Failed to fetch"
-        ? `Tidak bisa konek ke server (${API || window.location.origin || "http://127.0.0.1:8000"}). Pastikan backend jalan di port 8000.`
-        : err.message;
+      const hint =
+        err.message === "Failed to fetch"
+          ? `Tidak bisa terhubung ke server (${API || "http://127.0.0.1:8000"}). Pastikan backend berjalan.`
+          : err.message;
+
       notify(hint, true);
     } finally {
       setLoading(false);
@@ -129,59 +166,77 @@ export default function Home() {
   function logout() {
     storeToken("");
     setItems([]);
+    setLowStockItems([]);
+    setRecentMovements([]);
     setForm(emptyForm);
     setEditingId(null);
+    setActiveView("dashboard");
     notify("Kamu berhasil logout.");
+  }
+
+  async function loadDashboardData() {
+    try {
+      const [itemsResponse, lowStockResponse, movementsResponse] =
+        await Promise.all([
+          fetch(`${API}/items`),
+          fetch(`${API}/low-stock`),
+          fetch(`${API}/stock-movements`),
+        ]);
+
+      const [itemsData, lowStockData, movementsData] = await Promise.all([
+        readResponse(itemsResponse),
+        readResponse(lowStockResponse),
+        readResponse(movementsResponse),
+      ]);
+
+      if (!itemsResponse.ok) {
+        throw new Error(itemsData.detail || "Gagal mengambil data produk.");
+      }
+
+      if (!lowStockResponse.ok) {
+        throw new Error(lowStockData.detail || "Gagal mengambil stok menipis.");
+      }
+
+      if (!movementsResponse.ok) {
+        throw new Error(movementsData.detail || "Gagal mengambil riwayat stok.");
+      }
+
+      setItems(itemsData.items || []);
+      setLowStockItems(lowStockData.items || []);
+      setRecentMovements(movementsData.movements || []);
+    } catch (err) {
+      notify(`Gagal memuat Dashboard: ${err.message}`, true);
+    }
   }
 
   async function fetchItems() {
     try {
       const response = await fetch(`${API}/items`);
-      const data = await getData(response);
+      const data = await readResponse(response);
 
       if (!response.ok) {
-        throw new Error(data.detail || "Gagal mengambil data.");
+        throw new Error(data.detail || "Gagal mengambil data produk.");
       }
 
-      setItems(Array.isArray(data) ? data : data.items || []);
+      setItems(data.items || []);
     } catch (err) {
-      const hint = err.message === "Failed to fetch"
-        ? `Tidak bisa konek ke server (${API || window.location.origin || "http://127.0.0.1:8000"}). Pastikan backend jalan di port 8000.`
-        : `Gagal mengambil data: ${err.message}.`;
-      notify(hint, true);
+      notify(err.message, true);
     }
   }
 
   useEffect(() => {
     if (!token) return;
 
-    let isActive = true;
-    fetch(`${API}/items`)
-      .then(async (response) => {
-        const data = await getData(response);
-        if (!response.ok) throw new Error(data.detail || "Gagal mengambil data.");
-        if (isActive) setItems(Array.isArray(data) ? data : data.items || []);
-      })
-      .catch((err) => {
-        if (isActive) {
-          notify(
-            `Gagal mengambil data: ${err.message}. Periksa endpoint GET /items pada backend.`,
-            true
-          );
-        }
-      });
-
-    return () => {
-      isActive = false;
-    };
+    loadDashboardData();
   }, [token]);
 
-  function changeForm(e) {
-    const { name, value } = e.target;
-    setForm({
-      ...form,
+  function changeForm(event) {
+    const { name, value } = event.target;
+
+    setForm((previous) => ({
+      ...previous,
       [name]: name === "harga" ? formatRupiahInput(value) : value,
-    });
+    }));
   }
 
   function resetForm() {
@@ -189,32 +244,44 @@ export default function Home() {
     setEditingId(null);
   }
 
-  async function saveItem(e) {
-    e.preventDefault();
+  async function saveItem(event) {
+    event.preventDefault();
 
     const id = Number(form.item_id);
 
     if (!Number.isInteger(id) || id <= 0) {
-      return notify("ID item harus berupa angka positif.", true);
+      notify("ID item harus berupa angka positif.", true);
+      return;
     }
 
     if (!form.nama_produk.trim()) {
-      return notify("Nama produk wajib diisi.", true);
+      notify("Nama produk wajib diisi.", true);
+      return;
     }
 
     const payload = {
       kode_barang: form.kode_barang || null,
-      nama_produk: form.nama_produk,
+      nama_produk: form.nama_produk.trim(),
       kategori: form.kategori || null,
       stok: form.stok === "" ? null : Number(form.stok),
       harga: parseRupiahInput(form.harga),
       satuan: form.satuan || null,
     };
 
-    setLoading(true);
+    if (
+      payload.stok !== null &&
+      (!Number.isInteger(payload.stok) || payload.stok < 0)
+    ) {
+      notify("Stok harus berupa bilangan bulat dan tidak boleh negatif.", true);
+      return;
+    }
+
+    setSaving(true);
+    setMessage("");
 
     try {
       const targetId = editingId ?? id;
+
       const response = await fetch(`${API}/items/${targetId}`, {
         method: editingId === null ? "POST" : "PUT",
         headers: {
@@ -224,8 +291,11 @@ export default function Home() {
         body: JSON.stringify(payload),
       });
 
-      const data = await getData(response);
-      if (!response.ok) throw new Error(data.detail || "Gagal menyimpan.");
+      const data = await readResponse(response);
+
+      if (!response.ok) {
+        throw new Error(data.detail || "Gagal menyimpan produk.");
+      }
 
       notify(data.message || "Produk berhasil disimpan.");
       resetForm();
@@ -233,46 +303,73 @@ export default function Home() {
     } catch (err) {
       notify(err.message, true);
     } finally {
-      setLoading(false);
+      setSaving(false);
     }
   }
 
   function editItem(item) {
     setEditingId(item.item_id);
+
     setForm({
       item_id: String(item.item_id),
       kode_barang: item.kode_barang || "",
       nama_produk: item.nama_produk || "",
       kategori: item.kategori || "",
       stok: item.stok ?? "",
-      harga: item.harga == null ? "" : formatRupiahInput(item.harga),
+      harga:
+        item.harga == null ? "" : formatRupiahInput(item.harga),
       satuan: item.satuan || "",
     });
+
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
   async function deleteItem(id) {
     if (!window.confirm(`Hapus produk dengan ID ${id}?`)) return;
 
-    setLoading(true);
+    setSaving(true);
 
     try {
       const response = await fetch(`${API}/items/${id}`, {
         method: "DELETE",
-        headers: { Authorization: `Bearer ${token}` },
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
       });
 
-      const data = await getData(response);
-      if (!response.ok) throw new Error(data.detail || "Gagal menghapus.");
+      const data = await readResponse(response);
+
+      if (!response.ok) {
+        throw new Error(data.detail || "Gagal menghapus produk.");
+      }
 
       notify(data.message || "Produk berhasil dihapus.");
-      if (editingId === id) resetForm();
+
+      if (editingId === id) {
+        resetForm();
+      }
+
       await fetchItems();
     } catch (err) {
       notify(err.message, true);
     } finally {
-      setLoading(false);
+      setSaving(false);
     }
+  }
+
+  const totalStock = items.reduce(
+    (total, item) => total + Number(item.stok || 0),
+    0
+  );
+
+  const totalValue = items.reduce(
+    (total, item) =>
+      total + Number(item.stok || 0) * Number(item.harga || 0),
+    0
+  );
+
+  function formatRupiah(value) {
+    return `Rp ${Number(value || 0).toLocaleString("id-ID")}`;
   }
 
   if (!token) {
@@ -289,7 +386,11 @@ export default function Home() {
             </p>
 
             {message && (
-              <div className={`${styles.alert} ${error ? styles.alertError : styles.alertSuccess}`}>
+              <div
+                className={`${styles.alert} ${
+                  error ? styles.alertError : styles.alertSuccess
+                }`}
+              >
                 {message}
               </div>
             )}
@@ -298,7 +399,7 @@ export default function Home() {
               <label>Username</label>
               <input
                 value={username}
-                onChange={(e) => setUsername(e.target.value)}
+                onChange={(event) => setUsername(event.target.value)}
                 placeholder="Masukkan username"
                 autoComplete="username"
                 required
@@ -309,23 +410,28 @@ export default function Home() {
                 <input
                   type={showPassword ? "text" : "password"}
                   value={password}
-                  onChange={(e) => setPassword(e.target.value)}
+                  onChange={(event) => setPassword(event.target.value)}
                   placeholder="Masukkan password"
                   autoComplete="current-password"
                   required
                 />
-                <button type="button" onClick={() => setShowPassword(!showPassword)}>
+                <button
+                  type="button"
+                  onClick={() => setShowPassword(!showPassword)}
+                >
                   {showPassword ? "Sembunyikan" : "Lihat"}
                 </button>
               </div>
 
               <button className={styles.loginButton} disabled={loading}>
                 {loading ? "Memeriksa akun..." : "Masuk ke Dashboard"}
-                <span>→</span>
+                <span>?</span>
               </button>
             </form>
 
-            <p className={styles.loginFoot}>TUGAS AKHIR · INTEGRASI SISTEM</p>
+            <p className={styles.loginFoot}>
+              TUGAS AKHIR · INTEGRASI SISTEM
+            </p>
           </div>
         </section>
 
@@ -336,8 +442,14 @@ export default function Home() {
           </div>
 
           <div className={styles.asideContent}>
-            <p className={styles.asideEyebrow}>STOCK MANAGEMENT MADE SIMPLE</p>
-            <h2>Kelola stok.<br />Lebih <em>terarah.</em></h2>
+            <p className={styles.asideEyebrow}>
+              STOCK MANAGEMENT MADE SIMPLE
+            </p>
+            <h2>
+              Kelola stok.
+              <br />
+              Lebih <em>terarah.</em>
+            </h2>
             <p>
               Satu tempat untuk memantau produk, memperbarui persediaan,
               dan menjaga data toko tetap tertata.
@@ -345,20 +457,18 @@ export default function Home() {
           </div>
 
           <div className={styles.palette}>
-            <span title="Fudge Brownie" />
-            <span title="Banana Cream" />
-            <span title="Strawberry Cream" />
-            <span title="Pistachio" />
+            <span />
+            <span />
+            <span />
+            <span />
           </div>
-          <div className={styles.asideNote}>SIMPLE · NEAT · INTEGRATED</div>
+          <div className={styles.asideNote}>
+            SIMPLE · NEAT · INTEGRATED
+          </div>
         </aside>
       </main>
     );
   }
-
-  const totalStock = items.reduce(
-    (sum, item) => sum + (Number(item.stok) || 0), 0
-  );
 
   return (
     <main className={styles.dashboardPage}>
@@ -370,177 +480,432 @@ export default function Home() {
             <small>Inventory Management</small>
           </div>
         </div>
+
         <div className={styles.navRight}>
-          <span className={styles.activeUser}>● Akun aktif</span>
-          <button className={styles.logoutButton} onClick={logout}>Keluar</button>
+          <span className={styles.activeUser}>? Akun aktif</span>
+          <button className={styles.logoutButton} onClick={logout}>
+            Keluar
+          </button>
         </div>
       </header>
 
-      <section className={styles.hero}>
-        <p className={styles.eyebrow}>TUGAS AKHIR INTEGRASI SISTEM</p>
-        <h1>Dashboard <span>Persediaan.</span></h1>
-        <p>Kelola dan pantau data produk toko dari satu dashboard.</p>
-        <div className={styles.heroStamp}>AS</div>
-      </section>
+      <nav className={styles.menuNav}>
+        <button
+          className={
+            activeView === "dashboard"
+              ? styles.activeMenuButton
+              : styles.menuButton
+          }
+          onClick={() => {
+            setActiveView("dashboard");
+            setMessage("");
+            loadDashboardData();
+          }}
+        >
+          Dashboard
+        </button>
+
+        <button
+          className={
+            activeView === "produk"
+              ? styles.activeMenuButton
+              : styles.menuButton
+          }
+          onClick={() => {
+            setActiveView("produk");
+            setMessage("");
+            fetchItems();
+          }}
+        >
+          Manajemen Produk
+        </button>
+
+        <button
+          className={
+            activeView === "stok"
+              ? styles.activeMenuButton
+              : styles.menuButton
+          }
+          onClick={() => {
+            setActiveView("stok");
+            setMessage("");
+          }}
+        >
+          Manajemen Stok
+        </button>
+      </nav>
 
       {message && (
-        <div className={`${styles.alert} ${error ? styles.alertError : styles.alertSuccess}`}>
+        <div
+          className={`${styles.alert} ${
+            error ? styles.alertError : styles.alertSuccess
+          }`}
+        >
           {message}
         </div>
       )}
 
-      <section className={styles.stats}>
-        <article className={styles.statCard}>
-          <span className={styles.statIcon}>▦</span>
-          <p>Total Produk</p>
-          <strong>{items.length}</strong>
-          <small>Produk tercatat dalam sistem</small>
-        </article>
-        <article className={`${styles.statCard} ${styles.statPeach}`}>
-          <span className={styles.statIcon}>▤</span>
-          <p>Total Stok</p>
-          <strong>{totalStock.toLocaleString("id-ID")}</strong>
-          <small>Akumulasi unit persediaan</small>
-        </article>
-        <article className={`${styles.statCard} ${styles.statPistachio}`}>
-          <span className={styles.statIcon}>✓</span>
-          <p>Status Sistem</p>
-          <strong className={styles.onlineText}>Aktif</strong>
-          <small>Login JWT berhasil</small>
-        </article>
-      </section>
+      {activeView === "dashboard" && (
+        <>
+          <section className={styles.hero}>
+            <p className={styles.eyebrow}>TUGAS AKHIR INTEGRASI SISTEM</p>
+            <h1>
+              Dashboard <span>Persediaan.</span>
+            </h1>
+            <p>
+              Ringkasan kondisi produk dan persediaan toko dalam satu tempat.
+            </p>
+            <div className={styles.heroStamp}>AS</div>
+          </section>
 
-      <section className={styles.mainGrid}>
-        <section className={styles.panel}>
-          <div className={styles.panelHeading}>
-            <div>
-              <p className={styles.sectionEyebrow}>FORMULIR PRODUK</p>
-              <h2>{editingId === null ? "Tambah Produk" : "Ubah Produk"}</h2>
-            </div>
-            <span className={styles.methodBadge}>
-              {editingId === null ? "POST" : "PUT"}
-            </span>
-          </div>
+          <section className={styles.stats}>
+            <article className={styles.statCard}>
+              <span className={styles.statIcon}>?</span>
+              <p>Total Produk</p>
+              <strong>{items.length}</strong>
+              <small>Produk terdaftar dalam sistem</small>
+            </article>
 
-          <form onSubmit={saveItem} className={styles.productForm}>
-            <div className={styles.field}>
-              <label>ID Item</label>
-              <input name="item_id" type="number" min="1" value={form.item_id}
-                onChange={changeForm} disabled={editingId !== null} required />
-            </div>
-            <div className={styles.field}>
-              <label>Kode Barang</label>
-              <input name="kode_barang" value={form.kode_barang}
-                onChange={changeForm} placeholder="ALF001" />
-            </div>
-            <div className={`${styles.field} ${styles.fullWidth}`}>
-              <label>Nama Produk</label>
-              <input name="nama_produk" value={form.nama_produk}
-                onChange={changeForm} placeholder="Nama produk" required />
-            </div>
-            <div className={styles.field}>
-              <label>Kategori</label>
-              <select name="kategori" value={form.kategori} onChange={changeForm}>
-                <option value="">Pilih kategori</option>
-                {CATEGORY_OPTIONS.map((category) => (
-                  <option key={category} value={category}>
-                    {category}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div className={styles.field}>
-              <label>Satuan</label>
-              <select name="satuan" value={form.satuan} onChange={changeForm}>
-                <option value="">Pilih satuan</option>
-                {UNIT_OPTIONS.map((unit) => (
-                  <option key={unit} value={unit}>
-                    {unit}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div className={styles.field}>
-              <label>Jumlah Stok</label>
-              <input name="stok" type="number" min="0" value={form.stok}
-                onChange={changeForm} placeholder="0" />
-            </div>
-            <div className={styles.field}>
-              <label>Harga (Rp)</label>
-              <input name="harga" type="text" inputMode="numeric" value={form.harga}
-                onChange={changeForm} placeholder="0" />
-            </div>
-            <div className={`${styles.formButtons} ${styles.fullWidth}`}>
-              <button className={styles.primaryButton} disabled={loading}>
-                {loading ? "Memproses..." : editingId === null ? "+ Tambah Produk" : "Simpan Perubahan"}
-              </button>
-              {editingId !== null && (
-                <button type="button" className={styles.cancelButton} onClick={resetForm}>
-                  Batal
+            <article className={`${styles.statCard} ${styles.statPeach}`}>
+              <span className={styles.statIcon}>?</span>
+              <p>Total Stok</p>
+              <strong>{totalStock.toLocaleString("id-ID")}</strong>
+              <small>Akumulasi unit persediaan</small>
+            </article>
+
+            <article className={`${styles.statCard} ${styles.statPistachio}`}>
+              <span className={styles.statIcon}>Rp</span>
+              <p>Nilai Persediaan</p>
+              <strong className={styles.dashboardValue}>
+                {formatRupiah(totalValue)}
+              </strong>
+              <small>Perkiraan nilai seluruh stok</small>
+            </article>
+
+            <article className={styles.statCard}>
+              <span className={styles.statIcon}>!</span>
+              <p>Stok Menipis</p>
+              <strong>{lowStockItems.length}</strong>
+              <small>Produk dengan stok 5 atau kurang</small>
+            </article>
+          </section>
+
+          <section className={styles.dashboardPanels}>
+            <div className={styles.panel}>
+              <div className={styles.panelHeading}>
+                <div>
+                  <p className={styles.sectionEyebrow}>PERLU DIPERHATIKAN</p>
+                  <h2>Stok Menipis</h2>
+                </div>
+                <button
+                  className={styles.smallTextButton}
+                  onClick={() => setActiveView("stok")}
+                >
+                  Lihat Manajemen Stok ?
                 </button>
+              </div>
+
+              {lowStockItems.length === 0 ? (
+                <div className={styles.emptyState}>
+                  Semua stok barang dalam kondisi aman.
+                </div>
+              ) : (
+                <div className={styles.dashboardList}>
+                  {lowStockItems.slice(0, 5).map((item) => (
+                    <div
+                      className={styles.dashboardListItem}
+                      key={item.item_id}
+                    >
+                      <div>
+                        <strong>{item.nama_produk}</strong>
+                        <small>{item.kode_barang || "Tanpa kode barang"}</small>
+                      </div>
+                      <span>
+                        {item.stok} {item.satuan || "unit"}
+                      </span>
+                    </div>
+                  ))}
+                </div>
               )}
             </div>
-          </form>
-        </section>
 
-        <section className={styles.panel}>
-          <div className={styles.panelHeading}>
-            <div>
-              <p className={styles.sectionEyebrow}>DATABASE PERSEDIAAN</p>
-              <h2>Daftar Produk</h2>
-            </div>
-            <button className={styles.refreshButton} onClick={fetchItems}>↻ Refresh</button>
-          </div>
+            <div className={styles.panel}>
+              <div className={styles.panelHeading}>
+                <div>
+                  <p className={styles.sectionEyebrow}>AKTIVITAS TERBARU</p>
+                  <h2>Riwayat Stok</h2>
+                </div>
+                <button
+                  className={styles.smallTextButton}
+                  onClick={() => setActiveView("stok")}
+                >
+                  Lihat semua ?
+                </button>
+              </div>
 
-          <div className={styles.tableContainer}>
-            <table className={styles.table}>
-              <thead>
-                <tr>
-                  <th>ID</th><th>Produk</th><th>Kategori</th>
-                  <th>Stok</th><th>Harga</th><th>Aksi</th>
-                </tr>
-              </thead>
-              <tbody>
-                {items.length === 0 ? (
-                  <tr>
-                    <td colSpan="6" className={styles.emptyState}>
-                      Belum ada data produk.
-                    </td>
-                  </tr>
-                ) : items.map((item) => (
-                  <tr key={item.item_id}>
-                    <td>#{item.item_id}</td>
-                    <td>
-                      <strong>{item.nama_produk || "-"}</strong>
-                      <small>{item.kode_barang || "Tanpa kode barang"}</small>
-                    </td>
-                    <td>{item.kategori || "-"}</td>
-                    <td>{item.stok ?? "-"} {item.satuan || ""}</td>
-                    <td>{item.harga == null ? "-" :
-                      `Rp ${Number(item.harga).toLocaleString("id-ID")}`}</td>
-                    <td>
-                      <div className={styles.rowActions}>
-                        <button onClick={() => editItem(item)}>Edit</button>
-                        <button className={styles.deleteButton}
-                          onClick={() => deleteItem(item.item_id)} disabled={loading}>
-                          Hapus
-                        </button>
+              {recentMovements.length === 0 ? (
+                <div className={styles.emptyState}>
+                  Belum ada transaksi stok.
+                </div>
+              ) : (
+                <div className={styles.dashboardList}>
+                  {recentMovements.slice(0, 5).map((movement) => (
+                    <div
+                      className={styles.dashboardListItem}
+                      key={movement.movement_id}
+                    >
+                      <div>
+                        <strong>{movement.nama_produk || "Produk"}</strong>
+                        <small>
+                          {movement.jenis} · {movement.created_at}
+                        </small>
                       </div>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-          <p className={styles.tableCaption}>
-            GET · POST · PUT · DELETE — pengelolaan data melalui FastAPI.
-          </p>
-        </section>
-      </section>
+                      <span>{movement.jumlah}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </section>
 
-      <footer className={styles.footer}>
-        ALFASTOCK <span>✦</span> TUGAS AKHIR INTEGRASI SISTEM
-      </footer>
+          <footer className={styles.footer}>
+            ALFASTOCK <span>?</span> TUGAS AKHIR INTEGRASI SISTEM
+          </footer>
+        </>
+      )}
+
+      {activeView === "produk" && (
+        <>
+          <section className={styles.hero}>
+            <p className={styles.eyebrow}>DATA BARANG</p>
+            <h1>
+              Manajemen <span>Produk.</span>
+            </h1>
+            <p>
+              Tambahkan, ubah, dan hapus data identitas produk toko.
+            </p>
+          </section>
+
+          <section className={styles.mainGrid}>
+            <section className={styles.panel}>
+              <div className={styles.panelHeading}>
+                <div>
+                  <p className={styles.sectionEyebrow}>FORMULIR PRODUK</p>
+                  <h2>{editingId === null ? "Tambah Produk" : "Ubah Produk"}</h2>
+                </div>
+                <span className={styles.methodBadge}>
+                  {editingId === null ? "POST" : "PUT"}
+                </span>
+              </div>
+
+              <form onSubmit={saveItem} className={styles.productForm}>
+                <div className={styles.field}>
+                  <label>ID Item</label>
+                  <input
+                    name="item_id"
+                    type="number"
+                    min="1"
+                    value={form.item_id}
+                    onChange={changeForm}
+                    disabled={editingId !== null}
+                    required
+                  />
+                </div>
+
+                <div className={styles.field}>
+                  <label>Kode Barang</label>
+                  <input
+                    name="kode_barang"
+                    value={form.kode_barang}
+                    onChange={changeForm}
+                    placeholder="ALF001"
+                  />
+                </div>
+
+                <div className={`${styles.field} ${styles.fullWidth}`}>
+                  <label>Nama Produk</label>
+                  <input
+                    name="nama_produk"
+                    value={form.nama_produk}
+                    onChange={changeForm}
+                    placeholder="Nama produk"
+                    required
+                  />
+                </div>
+
+                <div className={styles.field}>
+                  <label>Kategori</label>
+                  <select
+                    name="kategori"
+                    value={form.kategori}
+                    onChange={changeForm}
+                  >
+                    <option value="">Pilih kategori</option>
+                    {CATEGORY_OPTIONS.map((category) => (
+                      <option key={category} value={category}>
+                        {category}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className={styles.field}>
+                  <label>Satuan</label>
+                  <select
+                    name="satuan"
+                    value={form.satuan}
+                    onChange={changeForm}
+                  >
+                    <option value="">Pilih satuan</option>
+                    {UNIT_OPTIONS.map((unit) => (
+                      <option key={unit} value={unit}>
+                        {unit}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className={styles.field}>
+                  <label>Jumlah Stok Awal</label>
+                  <input
+                    name="stok"
+                    type="number"
+                    min="0"
+                    value={form.stok}
+                    onChange={changeForm}
+                    placeholder="0"
+                  />
+                </div>
+
+                <div className={styles.field}>
+                  <label>Harga (Rp)</label>
+                  <input
+                    name="harga"
+                    type="text"
+                    inputMode="numeric"
+                    value={form.harga}
+                    onChange={changeForm}
+                    placeholder="0"
+                  />
+                </div>
+
+                <div className={`${styles.formButtons} ${styles.fullWidth}`}>
+                  <button
+                    className={styles.primaryButton}
+                    disabled={saving}
+                  >
+                    {saving
+                      ? "Memproses..."
+                      : editingId === null
+                      ? "+ Tambah Produk"
+                      : "Simpan Perubahan"}
+                  </button>
+
+                  {editingId !== null && (
+                    <button
+                      type="button"
+                      className={styles.cancelButton}
+                      onClick={resetForm}
+                    >
+                      Batal
+                    </button>
+                  )}
+                </div>
+              </form>
+            </section>
+
+            <section className={styles.panel}>
+              <div className={styles.panelHeading}>
+                <div>
+                  <p className={styles.sectionEyebrow}>DATABASE PERSEDIAAN</p>
+                  <h2>Daftar Produk</h2>
+                </div>
+
+                <button
+                  className={styles.refreshButton}
+                  onClick={fetchItems}
+                >
+                  ? Refresh
+                </button>
+              </div>
+
+              <div className={styles.tableContainer}>
+                <table className={styles.table}>
+                  <thead>
+                    <tr>
+                      <th>ID</th>
+                      <th>Produk</th>
+                      <th>Kategori</th>
+                      <th>Stok</th>
+                      <th>Harga</th>
+                      <th>Aksi</th>
+                    </tr>
+                  </thead>
+
+                  <tbody>
+                    {items.length === 0 ? (
+                      <tr>
+                        <td colSpan="6" className={styles.emptyState}>
+                          Belum ada data produk.
+                        </td>
+                      </tr>
+                    ) : (
+                      items.map((item) => (
+                        <tr key={item.item_id}>
+                          <td>#{item.item_id}</td>
+                          <td>
+                            <strong>{item.nama_produk || "-"}</strong>
+                            <small>
+                              {item.kode_barang || "Tanpa kode barang"}
+                            </small>
+                          </td>
+                          <td>{item.kategori || "-"}</td>
+                          <td>
+                            {item.stok ?? "-"} {item.satuan || ""}
+                          </td>
+                          <td>
+                            {item.harga == null
+                              ? "-"
+                              : formatRupiah(item.harga)}
+                          </td>
+                          <td>
+                            <div className={styles.rowActions}>
+                              <button onClick={() => editItem(item)}>
+                                Edit
+                              </button>
+                              <button
+                                className={styles.deleteButton}
+                                onClick={() => deleteItem(item.item_id)}
+                                disabled={saving}
+                              >
+                                Hapus
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+
+              <p className={styles.tableCaption}>
+                Pengelolaan data produk melalui API FastAPI.
+              </p>
+            </section>
+          </section>
+
+          <footer className={styles.footer}>
+            ALFASTOCK <span>?</span> MANAJEMEN PRODUK
+          </footer>
+        </>
+      )}
+
+      {activeView === "stok" && (
+        <ManajemenStok token={token} apiUrl={API} />
+      )}
     </main>
   );
 }
+
+
