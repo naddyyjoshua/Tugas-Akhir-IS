@@ -34,8 +34,8 @@ ACCESS_TOKEN_EXPIRE_MINUTES = 60
 LOW_STOCK_LIMIT = 5
 
 app = FastAPI(
-    title="FastAPI CRUD + JWT - Stok Toko Alfamart",
-    version="2.0.0"
+    title="AlfaStock - Inventory Management",
+    version="2.1.0"
 )
 
 app.add_middleware(
@@ -77,7 +77,7 @@ class StockItem(BaseModel):
 class StockMovementCreate(BaseModel):
     item_id: int
     jenis: str
-    jumlah: int = Field(gt=0)
+    jumlah: int = Field(ge=0)
     catatan: Optional[str] = None
 
 
@@ -166,6 +166,27 @@ def initialize_database() -> None:
             """
         )
 
+        # ======================================
+        # MIGRASI CATATAN LAMA
+        # ======================================
+
+        # Mengganti catatan dummy lama tanpa
+        # menghapus riwayat transaksi.
+
+        connection.execute(
+            """
+            UPDATE stock_movements
+            SET catatan = (
+                SELECT
+                    'Saldo awal persediaan - ' ||
+                    COALESCE(items.nama_produk, 'Produk')
+                FROM items
+                WHERE items.item_id = stock_movements.item_id
+            )
+            WHERE catatan = 'Stok awal data dummy'
+            """
+        )
+
         # Memeriksa jumlah produk
         total_produk = connection.execute(
             "SELECT COUNT(*) FROM items"
@@ -202,7 +223,7 @@ def initialize_database() -> None:
                     item[4],
                     0,
                     item[4],
-                    "Stok awal data dummy",
+                    f"Saldo awal persediaan - {item[2]}",
                     waktu_sekarang
                 )
                 for item in DUMMY_ITEMS
@@ -224,7 +245,7 @@ def initialize_database() -> None:
                 initial_movements
             )
 
-            print("8 data dummy berhasil ditambahkan!")
+            print("8 data awal berhasil ditambahkan!")
 
         else:
             print("Database sudah berisi produk. Seed dilewati.")
@@ -332,7 +353,7 @@ initialize_database()
 async def health_check():
 
     return {
-        "message": "FastAPI Stok Toko Alfamart API is running",
+        "message": "AlfaStock Inventory API is running",
         "authentication": "JWT",
         "database": DATABASE_FILE.name,
     }
@@ -404,6 +425,18 @@ async def create_stock_item(
 ):
 
     item_data = item.model_dump()
+
+    if not item_data["nama_produk"] or not item_data["nama_produk"].strip():
+        raise HTTPException(
+            status_code=400,
+            detail="Nama produk wajib diisi."
+        )
+
+    if item_data["stok"] is not None and item_data["stok"] < 0:
+        raise HTTPException(
+            status_code=400,
+            detail="Stok tidak boleh negatif."
+        )
 
     with closing(get_database_connection()) as connection:
 
@@ -486,6 +519,18 @@ async def update_stock_item(
 ):
 
     item_data = item.model_dump()
+
+    if not item_data["nama_produk"] or not item_data["nama_produk"].strip():
+        raise HTTPException(
+            status_code=400,
+            detail="Nama produk wajib diisi."
+        )
+
+    if item_data["stok"] is not None and item_data["stok"] < 0:
+        raise HTTPException(
+            status_code=400,
+            detail="Stok tidak boleh negatif."
+        )
 
     with closing(get_database_connection()) as connection:
 
@@ -655,6 +700,15 @@ async def create_stock_movement(
             detail="Jenis transaksi harus masuk, keluar, atau penyesuaian."
         )
 
+    # Stok masuk dan keluar harus lebih dari nol.
+    # Penyesuaian boleh bernilai nol.
+
+    if jenis in ["masuk", "keluar"] and movement.jumlah <= 0:
+        raise HTTPException(
+            status_code=400,
+            detail="Jumlah transaksi harus lebih dari 0."
+        )
+
     with closing(get_database_connection()) as connection:
 
         item = connection.execute(
@@ -671,9 +725,11 @@ async def create_stock_movement(
         stok_sebelum = item["stok"] or 0
 
         if jenis == "masuk":
+
             stok_sesudah = stok_sebelum + movement.jumlah
 
         elif jenis == "keluar":
+
             if movement.jumlah > stok_sebelum:
                 raise HTTPException(
                     status_code=400,
@@ -683,20 +739,30 @@ async def create_stock_movement(
             stok_sesudah = stok_sebelum - movement.jumlah
 
         else:
-            # Penyesuaian menggunakan jumlah sebagai stok akhir
-            stok_sesudah = movement.jumlah
 
-        if jenis == "penyesuaian" and movement.jumlah < 0:
-            raise HTTPException(
-                status_code=400,
-                detail="Stok penyesuaian tidak boleh negatif."
-            )
+            # Penyesuaian menggunakan jumlah
+            # sebagai stok akhir yang sebenarnya.
+
+            stok_sesudah = movement.jumlah
 
         waktu_sekarang = datetime.now().astimezone().isoformat(
             timespec="seconds"
         )
 
-        # Update stok produk
+        # Catatan otomatis jika dikosongkan.
+
+        catatan_transaksi = (
+            movement.catatan.strip()
+            if movement.catatan and movement.catatan.strip()
+            else {
+                "masuk": "Pencatatan penerimaan persediaan",
+                "keluar": "Pencatatan pengeluaran persediaan",
+                "penyesuaian": "Penyesuaian hasil pemeriksaan stok"
+            }[jenis]
+        )
+
+        # Update stok produk.
+
         connection.execute(
             """
             UPDATE items
@@ -706,7 +772,8 @@ async def create_stock_movement(
             (stok_sesudah, movement.item_id)
         )
 
-        # Simpan riwayat transaksi
+        # Simpan riwayat transaksi.
+
         cursor = connection.execute(
             """
             INSERT INTO stock_movements (
@@ -726,7 +793,7 @@ async def create_stock_movement(
                 movement.jumlah,
                 stok_sebelum,
                 stok_sesudah,
-                movement.catatan,
+                catatan_transaksi,
                 waktu_sekarang
             )
         )
@@ -750,7 +817,7 @@ async def create_stock_movement(
             "jumlah": movement.jumlah,
             "stok_sebelum": stok_sebelum,
             "stok_sesudah": stok_sesudah,
-            "catatan": movement.catatan,
+            "catatan": catatan_transaksi,
             "created_at": waktu_sekarang
         },
         "item": dict(updated_item)

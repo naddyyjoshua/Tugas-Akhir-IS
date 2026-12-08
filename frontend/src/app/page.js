@@ -11,7 +11,6 @@ const CONFIGURED_API_URL = (process.env.NEXT_PUBLIC_API_URL || "")
 
 const API = (() => {
   if (CONFIGURED_API_URL) return CONFIGURED_API_URL;
-
   if (typeof window === "undefined") return "";
 
   if (window.location.port === "3000") {
@@ -176,14 +175,21 @@ export default function Home() {
 
   async function loadDashboardData() {
     try {
-      const [itemsResponse, lowStockResponse, movementsResponse] =
-        await Promise.all([
-          fetch(`${API}/items`),
-          fetch(`${API}/low-stock`),
-          fetch(`${API}/stock-movements`),
-        ]);
+      const [
+        itemsResponse,
+        lowStockResponse,
+        movementsResponse,
+      ] = await Promise.all([
+        fetch(`${API}/items`),
+        fetch(`${API}/low-stock`),
+        fetch(`${API}/stock-movements`),
+      ]);
 
-      const [itemsData, lowStockData, movementsData] = await Promise.all([
+      const [
+        itemsData,
+        lowStockData,
+        movementsData,
+      ] = await Promise.all([
         readResponse(itemsResponse),
         readResponse(lowStockResponse),
         readResponse(movementsResponse),
@@ -226,7 +232,6 @@ export default function Home() {
 
   useEffect(() => {
     if (!token) return;
-
     loadDashboardData();
   }, [token]);
 
@@ -378,8 +383,13 @@ export default function Home() {
         <section className={styles.loginLeft}>
           <div className={styles.loginCard}>
             <div className={styles.logoMark}>A</div>
-            <p className={styles.eyebrow}>ALFASTOCK · INVENTORY SYSTEM</p>
+
+            <p className={styles.eyebrow}>
+              ALFASTOCK · INVENTORY SYSTEM
+            </p>
+
             <h1>Selamat datang<span>.</span></h1>
+
             <p className={styles.loginIntro}>
               Masuk ke akun kamu untuk mengelola persediaan produk toko
               dengan mudah dan teratur.
@@ -397,6 +407,7 @@ export default function Home() {
 
             <form onSubmit={login} className={styles.loginForm}>
               <label>Username</label>
+
               <input
                 value={username}
                 onChange={(event) => setUsername(event.target.value)}
@@ -406,6 +417,7 @@ export default function Home() {
               />
 
               <label>Password</label>
+
               <div className={styles.passwordField}>
                 <input
                   type={showPassword ? "text" : "password"}
@@ -415,6 +427,7 @@ export default function Home() {
                   autoComplete="current-password"
                   required
                 />
+
                 <button
                   type="button"
                   onClick={() => setShowPassword(!showPassword)}
@@ -425,7 +438,7 @@ export default function Home() {
 
               <button className={styles.loginButton} disabled={loading}>
                 {loading ? "Memeriksa akun..." : "Masuk ke Dashboard"}
-                <span>?</span>
+                <span aria-hidden="true">→</span>
               </button>
             </form>
 
@@ -445,11 +458,13 @@ export default function Home() {
             <p className={styles.asideEyebrow}>
               STOCK MANAGEMENT MADE SIMPLE
             </p>
+
             <h2>
               Kelola stok.
               <br />
               Lebih <em>terarah.</em>
             </h2>
+
             <p>
               Satu tempat untuk memantau produk, memperbarui persediaan,
               dan menjaga data toko tetap tertata.
@@ -462,6 +477,7 @@ export default function Home() {
             <span />
             <span />
           </div>
+
           <div className={styles.asideNote}>
             SIMPLE · NEAT · INTEGRATED
           </div>
@@ -475,6 +491,7 @@ export default function Home() {
       <header className={styles.navbar}>
         <div className={styles.brand}>
           <div className={styles.brandLogo}>A</div>
+
           <div>
             <strong>AlfaStock</strong>
             <small>Inventory Management</small>
@@ -482,7 +499,8 @@ export default function Home() {
         </div>
 
         <div className={styles.navRight}>
-          <span className={styles.activeUser}>? Akun aktif</span>
+          <span className={styles.activeUser}>● Akun aktif</span>
+
           <button className={styles.logoutButton} onClick={logout}>
             Keluar
           </button>
@@ -548,26 +566,31 @@ export default function Home() {
       {activeView === "dashboard" && (
         <>
           <section className={styles.hero}>
-            <p className={styles.eyebrow}>TUGAS AKHIR INTEGRASI SISTEM</p>
+            <p className={styles.eyebrow}>
+              TUGAS AKHIR INTEGRASI SISTEM
+            </p>
+
             <h1>
               Dashboard <span>Persediaan.</span>
             </h1>
+
             <p>
               Ringkasan kondisi produk dan persediaan toko dalam satu tempat.
             </p>
+
             <div className={styles.heroStamp}>AS</div>
           </section>
 
           <section className={styles.stats}>
             <article className={styles.statCard}>
-              <span className={styles.statIcon}>?</span>
+              <span className={styles.statIcon}>▦</span>
               <p>Total Produk</p>
               <strong>{items.length}</strong>
               <small>Produk terdaftar dalam sistem</small>
             </article>
 
             <article className={`${styles.statCard} ${styles.statPeach}`}>
-              <span className={styles.statIcon}>?</span>
+              <span className={styles.statIcon}>↗</span>
               <p>Total Stok</p>
               <strong>{totalStock.toLocaleString("id-ID")}</strong>
               <small>Akumulasi unit persediaan</small>
@@ -594,14 +617,17 @@ export default function Home() {
             <div className={styles.panel}>
               <div className={styles.panelHeading}>
                 <div>
-                  <p className={styles.sectionEyebrow}>PERLU DIPERHATIKAN</p>
+                  <p className={styles.sectionEyebrow}>
+                    PERLU DIPERHATIKAN
+                  </p>
                   <h2>Stok Menipis</h2>
                 </div>
+
                 <button
                   className={styles.smallTextButton}
                   onClick={() => setActiveView("stok")}
                 >
-                  Lihat Manajemen Stok ?
+                  Lihat Manajemen Stok →
                 </button>
               </div>
 
@@ -618,8 +644,11 @@ export default function Home() {
                     >
                       <div>
                         <strong>{item.nama_produk}</strong>
-                        <small>{item.kode_barang || "Tanpa kode barang"}</small>
+                        <small>
+                          {item.kode_barang || "Tanpa kode barang"}
+                        </small>
                       </div>
+
                       <span>
                         {item.stok} {item.satuan || "unit"}
                       </span>
@@ -632,14 +661,17 @@ export default function Home() {
             <div className={styles.panel}>
               <div className={styles.panelHeading}>
                 <div>
-                  <p className={styles.sectionEyebrow}>AKTIVITAS TERBARU</p>
+                  <p className={styles.sectionEyebrow}>
+                    AKTIVITAS TERBARU
+                  </p>
                   <h2>Riwayat Stok</h2>
                 </div>
+
                 <button
                   className={styles.smallTextButton}
                   onClick={() => setActiveView("stok")}
                 >
-                  Lihat semua ?
+                  Lihat semua →
                 </button>
               </div>
 
@@ -660,6 +692,7 @@ export default function Home() {
                           {movement.jenis} · {movement.created_at}
                         </small>
                       </div>
+
                       <span>{movement.jumlah}</span>
                     </div>
                   ))}
@@ -669,7 +702,8 @@ export default function Home() {
           </section>
 
           <footer className={styles.footer}>
-            ALFASTOCK <span>?</span> TUGAS AKHIR INTEGRASI SISTEM
+            ALFASTOCK <span aria-hidden="true">→</span>
+            TUGAS AKHIR INTEGRASI SISTEM
           </footer>
         </>
       )}
@@ -678,9 +712,11 @@ export default function Home() {
         <>
           <section className={styles.hero}>
             <p className={styles.eyebrow}>DATA BARANG</p>
+
             <h1>
               Manajemen <span>Produk.</span>
             </h1>
+
             <p>
               Tambahkan, ubah, dan hapus data identitas produk toko.
             </p>
@@ -691,8 +727,11 @@ export default function Home() {
               <div className={styles.panelHeading}>
                 <div>
                   <p className={styles.sectionEyebrow}>FORMULIR PRODUK</p>
-                  <h2>{editingId === null ? "Tambah Produk" : "Ubah Produk"}</h2>
+                  <h2>
+                    {editingId === null ? "Tambah Produk" : "Ubah Produk"}
+                  </h2>
                 </div>
+
                 <span className={styles.methodBadge}>
                   {editingId === null ? "POST" : "PUT"}
                 </span>
@@ -817,7 +856,9 @@ export default function Home() {
             <section className={styles.panel}>
               <div className={styles.panelHeading}>
                 <div>
-                  <p className={styles.sectionEyebrow}>DATABASE PERSEDIAAN</p>
+                  <p className={styles.sectionEyebrow}>
+                    DATABASE PERSEDIAAN
+                  </p>
                   <h2>Daftar Produk</h2>
                 </div>
 
@@ -825,7 +866,7 @@ export default function Home() {
                   className={styles.refreshButton}
                   onClick={fetchItems}
                 >
-                  ? Refresh
+                  ↻ Refresh
                 </button>
               </div>
 
@@ -853,26 +894,32 @@ export default function Home() {
                       items.map((item) => (
                         <tr key={item.item_id}>
                           <td>#{item.item_id}</td>
+
                           <td>
                             <strong>{item.nama_produk || "-"}</strong>
                             <small>
                               {item.kode_barang || "Tanpa kode barang"}
                             </small>
                           </td>
+
                           <td>{item.kategori || "-"}</td>
+
                           <td>
                             {item.stok ?? "-"} {item.satuan || ""}
                           </td>
+
                           <td>
                             {item.harga == null
                               ? "-"
                               : formatRupiah(item.harga)}
                           </td>
+
                           <td>
                             <div className={styles.rowActions}>
                               <button onClick={() => editItem(item)}>
                                 Edit
                               </button>
+
                               <button
                                 className={styles.deleteButton}
                                 onClick={() => deleteItem(item.item_id)}
@@ -896,7 +943,7 @@ export default function Home() {
           </section>
 
           <footer className={styles.footer}>
-            ALFASTOCK <span>?</span> MANAJEMEN PRODUK
+            ALFASTOCK <span aria-hidden="true">→</span> MANAJEMEN PRODUK
           </footer>
         </>
       )}
@@ -907,5 +954,3 @@ export default function Home() {
     </main>
   );
 }
-
-
